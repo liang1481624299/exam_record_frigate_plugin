@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人工校对 · 考试录像</title>
+<style>
+  :root {
+    --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --secondary: #6e6e73;
+    --blue: #0071e3; --green: #34c759; --red: #ff3b30; --orange: #ff9500;
+    --sep: rgba(60,60,67,.12); --fill: #f2f2f7;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 18px 80px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+  h1 { font-size: 26px; font-weight: 700; margin: 0; letter-spacing: -0.02em; }
+  .sub { color: var(--secondary); font-size: 13px; margin-top: 4px; }
+  .card { background: var(--card); border-radius: 20px; padding: 18px; box-shadow: 0 4px 20px rgba(0,0,0,.05); }
+  .btn { font: inherit; font-size: 14px; font-weight: 600; border: none; border-radius: 10px; padding: 10px 16px; cursor: pointer;
+    background: var(--fill); color: var(--text); text-decoration: none; display: inline-flex; align-items: center; }
+  .btn:hover { filter: brightness(.95); }
+  .btn.primary { background: var(--blue); color: #fff; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .tablebox { overflow: auto; margin-top: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 1120px; font-size: 13px; }
+  th, td { padding: 9px 8px; border-bottom: 1px solid var(--sep); text-align: left; vertical-align: middle; }
+  th { color: var(--secondary); font-weight: 600; font-size: 12px; white-space: nowrap; position: sticky; top: 0; background: var(--card); }
+  td.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td file { }
+  .fname { font-size: 12px; word-break: break-all; max-width: 300px; }
+  input.cell { font: inherit; font-size: 13px; border: none; background: var(--fill); border-radius: 8px; padding: 6px 8px; width: 100%; min-width: 56px; outline: none; }
+  input.cell:focus { box-shadow: 0 0 0 3px rgba(0,113,227,.25); background: #fff; }
+  .w-seq { width: 52px; } .w-cls { width: 110px; } .w-sid { width: 100px; } .w-name { width: 80px; }
+  .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; white-space: nowrap; display: inline-block; }
+  .pill.ok { background: rgba(52,199,89,.15); color: #248a3d; }
+  .pill.wait { background: rgba(255,149,0,.15); color: #b25000; }
+  .pill.bad { background: rgba(255,59,48,.12); color: #c4271e; }
+  .pill.run { background: rgba(0,113,227,.12); color: var(--blue); }
+  .pill.match { background: var(--fill); color: var(--secondary); }
+  .pill.match.ok { background: rgba(52,199,89,.15); color: #248a3d; }
+  .none { color: var(--secondary); font-size: 14px; padding: 20px 4px; }
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px); background: rgba(29,29,31,.92); color: #fff;
+    padding: 11px 20px; border-radius: 14px; font-size: 14px; opacity: 0; pointer-events: none; transition: .25s; z-index: 99; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>人工校对</h1>
+      <div class="sub" id="sub">核对每位考生的 序号 / 班级 / 学号 / 姓名，保存后文件名与 manifest.csv 同步更新（已导出的文件也会自动重命名）</div>
+    </div>
+    <a class="btn" href="/">← 返回控制台</a>
+  </header>
+
+  <div class="card">
+    <div class="bar">
+      <div id="batch-info" class="sub">加载中…</div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <button class="btn" onclick="load()">刷新</button>
+        <button class="btn primary" id="btn-save" onclick="save()">保存校对</button>
+      </div>
+    </div>
+    <div class="tablebox">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>来源</th><th>时间</th><th>时长</th><th>音轨</th>
+            <th>序号</th><th>班级</th><th>学号</th><th>姓名</th>
+            <th>对号状态</th><th>目标文件名</th><th>导出状态</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="none" id="empty" style="display:none">还没有导出批次；请先在控制台点「导出本场考生录像 / 导出整天」。</div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let DATA = null;
+
+function toast(msg, ms = 2800) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window.__toastT);
+  window.__toastT = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+function pad(n) { return String(n).padStart(2, "0"); }
+function fmtClock(ts) { const d = new Date(ts * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function render() {
+  const b = DATA && DATA.batch;
+  if (!b || !b.items || !b.items.length) {
+    $("batch-info").textContent = "没有可校对的内容";
+    $("rows").innerHTML = "";
+    $("empty").style.display = "block";
+    $("btn-save").disabled = true;
+    return;
+  }
+  $("empty").style.display = "none";
+  $("btn-save").disabled = false;
+  const meta = DATA.meta || {};
+  $("batch-info").textContent = `批次：${b.label || b.id} · 考场 ${meta.room || "未填"} · 场次 ${meta.session || "未填"} · 共 ${b.items.length} 条`;
+  $("rows").innerHTML = b.items.map(it => {
+    const f = it.fields || {};
+    const stCls = it.status === "done" ? "ok" : it.status === "failed" ? "bad" : it.status === "running" ? "run" : "wait";
+    const stTxt = {done: "已导出", failed: "失败", running: "导出中", pending: "等待导出"}[it.status] || it.status;
+    const mCls = (it.match === "已对号" || it.match === "人工校对") ? "ok" : "";
+    const audio = it.has_audio === true ? "有" : it.has_audio === false ? "无" : "–";
+    const err = it.status === "failed" && it.error ? `<div style="color:var(--red);font-size:11px;margin-top:2px">${esc(it.error)}</div>` : "";
+    return `<tr data-key="${esc(it.key)}">
+      <td class="mono">${it.index}</td>
+      <td>${it.source === "manual" ? "手动" : "Frigate"}</td>
+      <td class="mono">${fmtClock(it.start)}–${fmtClock(it.end)}</td>
+      <td class="mono">${fmtDur(it.end - it.start)}</td>
+      <td>${audio}</td>
+      <td><input class="cell w-seq" data-f="seq" value="${esc(f.seq)}"></td>
+      <td><input class="cell w-cls" data-f="clazz" value="${esc(f.clazz)}"></td>
+      <td><input class="cell w-sid" data-f="student_id" value="${esc(f.student_id)}"></td>
+      <td><input class="cell w-name" data-f="name" value="${esc(f.name)}"></td>
+      <td><span class="pill match ${mCls}">${esc(it.match || "")}</span></td>
+      <td class="fname">${esc(it.final_name || "")}${err}</td>
+      <td><span class="pill ${stCls}">${stTxt}</span></td>
+    </tr>`;
+  }).join("");
+}
+
+async function load() {
+  try {
+    const res = await fetch("/api/review");
+    DATA = await res.json();
+    render();
+  } catch (e) { toast("加载失败：" + e, 5000); }
+}
+
+async function save() {
+  if (!DATA || !DATA.batch) return;
+  const items = [];
+  document.querySelectorAll("#rows tr").forEach(tr => {
+    const item = {key: tr.dataset.key};
+    tr.querySelectorAll("input.cell").forEach(inp => { item[inp.dataset.f] = inp.value.trim(); });
+    items.push(item);
+  });
+  $("btn-save").disabled = true;
+  try {
+    const res = await fetch("/api/review", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({items})
+    });
+    const r = await res.json();
+    if (r.ok) { toast("校对已保存，文件名与 manifest.csv 已同步", 3500); await load(); }
+    else toast("保存失败：" + (r.error || ""), 6000);
+  } catch (e) { toast("保存失败：" + e, 6000); }
+  $("btn-save").disabled = false;
+}
+
+load();
+setInterval(() => { if (document.activeElement && document.activeElement.tagName === "INPUT") return; load(); }, 5000);
+</script>
+</body>
+</html>

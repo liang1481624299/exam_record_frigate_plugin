@@ -1,0 +1,26 @@
+# 运行期数据：录制、导出、日志、PID、会话与考务状态
+data/
+exports/
+media/
+*.log
+*.pid
+
+# 外部工具二进制（ffmpeg / ffprobe / mediamtx / 便携 Python），按 README 自行放置
+tools/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行期配置与密钥：只保留可公开的模板配置
+config/*
+!config/config.yaml
+!config/mediamtx.yml
+auto.crt
+auto.key
+.jwt_secret
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

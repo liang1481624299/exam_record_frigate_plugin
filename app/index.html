@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>考试录像</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --card: #ffffff;
+    --text: #1d1d1f;
+    --secondary: #6e6e73;
+    --blue: #0071e3;
+    --green: #34c759;
+    --red: #ff3b30;
+    --orange: #ff9500;
+    --sep: rgba(60, 60, 67, 0.12);
+    --fill: #f2f2f7;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 26px 20px 60px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+  h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+  .sub { color: var(--secondary); font-size: 14px; margin-top: 4px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px;
+    background: var(--card); font-size: 13px; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #c7c7cc; display: inline-block; flex: 0 0 auto; }
+  .dot.ok { background: var(--green); }
+  .dot.bad { background: var(--red); }
+  .dot.warn { background: var(--orange); }
+
+  .card { background: var(--card); border-radius: 20px; padding: 22px; box-shadow: 0 4px 20px rgba(0,0,0,.05); }
+  .card h2 { font-size: 17px; font-weight: 600; margin: 0 0 14px; letter-spacing: -0.01em; }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+  /* 考试控制 */
+  .exam-status { display: flex; align-items: center; gap: 14px; padding: 4px 0 18px; }
+  .exam-status .ring { width: 46px; height: 46px; border-radius: 50%; background: var(--fill); display: flex; align-items: center; justify-content: center; font-size: 22px; flex: 0 0 auto; }
+  .exam-status .ring.rec { background: rgba(255,59,48,.12); animation: pulseRing 1.6s infinite; }
+  .exam-status .ring.export { background: rgba(0,113,227,.12); }
+  @keyframes pulseRing { 0%,100% { box-shadow: 0 0 0 0 rgba(255,59,48,.35); } 50% { box-shadow: 0 0 0 8px rgba(255,59,48,0); } }
+  .exam-status .t1 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+  .exam-status .t2 { font-size: 14px; color: var(--secondary); margin-top: 3px; font-variant-numeric: tabular-nums; }
+
+  .exam-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .bigbtn { font: inherit; font-size: 19px; font-weight: 700; border: none; border-radius: 16px; padding: 20px 16px; cursor: pointer;
+    color: #fff; transition: transform .12s, filter .15s, opacity .15s; display: flex; align-items: center; justify-content: center; gap: 10px; }
+  .bigbtn:hover:not(:disabled) { filter: brightness(.95); }
+  .bigbtn:active:not(:disabled) { transform: scale(.985); }
+  .bigbtn:disabled { opacity: .35; cursor: default; }
+  .bigbtn.green { background: var(--green); }
+  .bigbtn.red { background: var(--red); }
+  .exam-hint { color: var(--secondary); font-size: 13px; margin-top: 12px; line-height: 1.55; }
+
+  /* 预览 */
+  .preview { position: relative; background: #000; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; }
+  .preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .preview .empty { color: #8e8e93; font-size: 14px; position: absolute; }
+  .preview .badge { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .preview .badge span { background: rgba(0,0,0,.55); color: #fff; font-size: 12px; padding: 4px 10px; border-radius: 999px; backdrop-filter: blur(10px); }
+  .live { position: absolute; right: 12px; top: 12px; background: rgba(0,0,0,.55); color: #fff; font-size: 12px; padding: 4px 10px; border-radius: 999px; display: flex; align-items: center; gap: 6px; }
+  .live i { width: 7px; height: 7px; border-radius: 50%; background: #8e8e93; display: inline-block; }
+  .live.on i { background: #ff453a; animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  /* 考生段列表 */
+  .segs { max-height: 260px; overflow: auto; }
+  .seg { display: flex; align-items: center; gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--sep); font-size: 14px; }
+  .seg:last-child { border-bottom: none; }
+  .seg .no { width: 30px; height: 30px; border-radius: 50%; background: var(--fill); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex: 0 0 auto; }
+  .seg.ongoing .no { background: rgba(255,59,48,.12); color: var(--red); }
+  .seg .time { flex: 1; font-variant-numeric: tabular-nums; }
+  .seg .time small { display: block; color: var(--secondary); font-size: 12px; margin-top: 2px; }
+  .seg .dur { color: var(--secondary); font-variant-numeric: tabular-nums; font-size: 13px; }
+  .tag-live { color: #fff; background: var(--red); font-size: 11px; padding: 2px 7px; border-radius: 999px; margin-left: 6px; }
+  .none { color: var(--secondary); font-size: 13px; padding: 14px 2px; }
+
+  /* 表单元素 */
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--sep); }
+  .row:last-child { border-bottom: none; }
+  .row label { font-size: 14px; color: var(--text); flex: 0 0 auto; }
+  .hint { font-size: 12px; color: var(--secondary); margin-top: 2px; }
+  select, input[type="text"] {
+    font: inherit; font-size: 14px; color: var(--text); background: var(--fill); border: none; border-radius: 10px;
+    padding: 8px 12px; outline: none; max-width: 250px; min-width: 0;
+  }
+  select:focus, input:focus { box-shadow: 0 0 0 3px rgba(0,113,227,.25); background: #fff; }
+  select:disabled, input:disabled { opacity: .5; }
+  input[type="range"] { width: 160px; accent-color: var(--blue); }
+  .val { font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 600; min-width: 64px; text-align: right; }
+  .switch { position: relative; width: 51px; height: 31px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: #e9e9eb; border-radius: 999px; transition: .25s; cursor: pointer; }
+  .slider:before { content: ""; position: absolute; width: 27px; height: 27px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .25s; box-shadow: 0 2px 4px rgba(0,0,0,.2); }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider:before { transform: translateX(20px); }
+  .switch input:disabled + .slider { opacity: .45; cursor: default; }
+
+  .btn { font: inherit; font-size: 14px; font-weight: 600; border: none; border-radius: 10px; padding: 9px 14px; cursor: pointer;
+    background: var(--fill); color: var(--text); transition: .15s; }
+  .btn:hover:not(:disabled) { filter: brightness(.95); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.primary { background: var(--blue); color: #fff; }
+  .btn.full { width: 100%; }
+  .btn.small { padding: 8px 12px; font-size: 13px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+
+  details summary { cursor: pointer; list-style: none; font-size: 15px; font-weight: 600; color: var(--text); display: flex; justify-content: space-between; align-items: center; padding: 4px 0; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary:after { content: "⌄"; color: var(--secondary); font-size: 20px; }
+  details[open] summary:after { transform: rotate(180deg); }
+  details .inner { margin-top: 8px; }
+
+  .files { max-height: 205px; overflow: auto; margin-top: 4px; }
+  .file { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--sep); font-size: 13px; }
+  .file:last-child { border-bottom: none; }
+  .file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file .meta { color: var(--secondary); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+
+  .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(20px); background: rgba(29,29,31,.92); color: #fff;
+    padding: 12px 22px; border-radius: 14px; font-size: 14px; opacity: 0; pointer-events: none; transition: .25s; z-index: 99; max-width: 80vw; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 考务与批量导出 */
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .kv-grid { grid-template-columns: 1fr; } }
+  .subcard h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; color: var(--secondary); }
+  .inline { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
+  .inline input[type="text"] { flex: 1; min-width: 120px; max-width: 260px; }
+  .progress { height: 10px; border-radius: 999px; background: var(--fill); overflow: hidden; margin: 10px 0 8px; }
+  .progress > i { display: block; height: 100%; width: 0%; background: var(--blue); border-radius: 999px; transition: width .3s; }
+  .progress.done > i { background: var(--green); }
+  .progress.failed > i { background: var(--red); }
+  .batch-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .batch-head .lbl { font-size: 14px; font-weight: 600; }
+  .batch-head .st { font-size: 13px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+  .bitems { max-height: 220px; overflow: auto; margin-top: 8px; border-top: 1px solid var(--sep); }
+  .bitem { display: flex; align-items: center; gap: 8px; padding: 8px 2px; border-bottom: 1px solid var(--sep); font-size: 13px; }
+  .bitem:last-child { border-bottom: none; }
+  .bitem .idx { width: 24px; height: 24px; border-radius: 50%; background: var(--fill); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: 0 0 auto; }
+  .bitem .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bitem .nm small { display: block; color: var(--secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; flex: 0 0 auto; }
+  .pill.ok { background: rgba(52,199,89,.15); color: #248a3d; }
+  .pill.wait { background: rgba(255,149,0,.15); color: #b25000; }
+  .pill.bad { background: rgba(255,59,48,.12); color: #c4271e; }
+  .pill.run { background: rgba(0,113,227,.12); color: var(--blue); }
+  .pill.match { background: var(--fill); color: var(--secondary); }
+  .pill.match.ok { background: rgba(52,199,89,.15); color: #248a3d; }
+  .file-label { display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; border-radius: 10px; padding: 8px 12px; cursor: pointer; background: var(--fill); color: var(--text); }
+  .file-label:hover { filter: brightness(.95); }
+  .file-label input { display: none; }
+  .linkbtn { color: var(--blue); text-decoration: none; font-size: 13px; font-weight: 600; }
+  footer { margin-top: 20px; color: var(--secondary); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>考试录像</h1>
+      <div class="sub">音乐学院考试无人值守录像 · Frigate</div>
+    </div>
+    <div class="chips">
+      <div class="chip"><span class="dot" id="dot-frigate"></span><span id="txt-frigate">Frigate</span></div>
+      <div class="chip"><span class="dot" id="dot-capture"></span><span id="txt-capture">采集</span></div>
+      <div class="chip"><span class="dot" id="dot-disk"></span><span id="txt-disk">存储</span></div>
+    </div>
+  </header>
+
+  <div class="stack">
+    <!-- 考试控制 -->
+    <div class="card">
+      <div class="exam-status">
+        <div class="ring" id="exam-ring">🎓</div>
+        <div>
+          <div class="t1" id="exam-title">未开始考试</div>
+          <div class="t2" id="exam-sub">准备好后点击「开始考试」，整场连续录制并自动按考生分段。</div>
+        </div>
+      </div>
+      <div class="exam-btns">
+        <button class="bigbtn green" id="btn-exam-start" onclick="startExam()">▶&nbsp;开始考试</button>
+        <button class="bigbtn red" id="btn-exam-stop" onclick="stopExam()">■&nbsp;停止考试</button>
+      </div>
+      <div class="exam-hint">点「开始考试」后一口气录到点「停止考试」；考生上台自动开始一段、下台自动结束该段，无需中途操作。</div>
+    </div>
+
+    <div class="grid">
+      <!-- 左：实时画面 -->
+      <div class="card">
+        <h2>实时画面</h2>
+        <div class="preview">
+          <img id="preview-img" alt="" style="display:none">
+          <div class="empty" id="preview-empty">等待画面</div>
+          <div class="live" id="live-badge"><i></i><span id="live-text">离线</span></div>
+          <div class="badge"><span id="badge-res">–</span><span id="badge-fps">–</span><span id="badge-br">–</span><span id="badge-audio">–</span></div>
+        </div>
+      </div>
+
+      <!-- 右：考生段 -->
+      <div class="card">
+        <h2>考生段 <span class="hint" id="seg-count"></span></h2>
+        <div class="segs" id="segs"><div class="none">还没有考生上场</div></div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <!-- 左：摄像头 & 导出目录 -->
+      <div class="card">
+        <h2>摄像头与导出</h2>
+        <div class="row">
+          <label>摄像头</label>
+          <div style="display:flex; gap:8px; align-items:center; min-width:0">
+            <select id="sel-camera" onchange="onCameraChange()"></select>
+            <button class="btn small" id="btn-refresh-cam" onclick="refreshCameras()">重新识别</button>
+          </div>
+        </div>
+        <div class="row">
+          <label>导出文件夹</label>
+          <input type="text" id="inp-dir" style="flex:1; max-width:280px">
+        </div>
+        <div class="btns">
+          <button class="btn primary" id="btn-save-dir" onclick="saveDir()">保存导出路径</button>
+          <button class="btn" onclick="openFolder()">打开导出文件夹</button>
+        </div>
+
+        <details style="margin-top:16px; border-top:1px solid var(--sep); padding-top:12px">
+          <summary>拍摄设置（分辨率 / 帧率 / 码率 / 录音）</summary>
+          <div class="inner">
+            <div class="row">
+              <label>分辨率</label>
+              <select id="sel-res" onchange="onResChange()"></select>
+            </div>
+            <div class="row">
+              <label>帧率</label>
+              <select id="sel-fps"></select>
+            </div>
+            <div class="row">
+              <label>录像码率</label>
+              <div style="display:flex;align-items:center;gap:8px">
+                <input type="range" id="rng-br" min="2" max="30" step="1" value="8" oninput="onBrInput()">
+                <span class="val" id="val-br">8 Mbps</span>
+              </div>
+            </div>
+            <div class="row">
+              <label>录音</label>
+              <label class="switch"><input type="checkbox" id="chk-audio" checked><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <label>麦克风</label>
+              <select id="sel-audio"></select>
+            </div>
+            <div class="btns">
+              <button class="btn primary full" id="btn-apply" onclick="applySettings()">应用拍摄设置</button>
+            </div>
+            <div class="hint" style="margin-top:8px">修改拍摄设置会重启采集，请在考试开始前调整好。</div>
+          </div>
+        </details>
+      </div>
+
+      <!-- 右：已保存的录像 -->
+      <div class="card">
+        <h2>已保存的录像</h2>
+        <div class="files" id="files"><div class="none">还没有保存的录像</div></div>
+        <div class="btns">
+          <button class="btn small" onclick="loadExports()">刷新列表</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 考务与批量导出 -->
+    <div class="card">
+      <h2>考务与批量导出</h2>
+      <div class="kv-grid">
+        <div class="subcard">
+          <h3>考务信息</h3>
+          <div class="row">
+            <label>考场</label>
+            <input type="text" id="meta-room" placeholder="如 A101" style="max-width:180px">
+          </div>
+          <div class="row">
+            <label>场次</label>
+            <input type="text" id="meta-session" placeholder="如 上午 / 第1场" style="max-width:180px">
+          </div>
+          <div class="row">
+            <label>考序表（CSV）</label>
+            <div class="inline">
+              <label class="file-label">选择考序表 CSV<input type="file" id="file-roster" accept=".csv,text/csv" onchange="uploadRoster(this)"></label>
+              <a class="linkbtn" href="/api/roster/template" download>下载模板</a>
+            </div>
+          </div>
+          <div class="hint" id="roster-status">未载入考序表（不载入时导出文件会落到「待定_xx」）</div>
+          <div class="row" style="margin-top:8px">
+            <label>手动素材文件夹</label>
+            <div class="inline">
+              <input type="text" id="inp-manual" placeholder="存手动录制视频的文件夹" style="width:200px">
+              <button class="btn small" id="btn-scan-manual" onclick="scanManual()">扫描</button>
+            </div>
+          </div>
+          <div class="hint" id="manual-status">未扫描手动素材</div>
+        </div>
+
+        <div class="subcard">
+          <h3>批量导出</h3>
+          <div class="inline" style="margin-bottom:8px">
+            <label class="hint" style="display:flex;align-items:center;gap:6px;font-size:13px">
+              <input type="checkbox" id="chk-include-manual" checked style="width:16px;height:16px;accent-color:var(--blue)"> 包含手动录制素材
+            </label>
+          </div>
+          <div class="btns" style="margin-top:0">
+            <button class="btn primary" id="btn-export-session" onclick="exportBatch('session')">导出本场考生录像</button>
+            <span class="inline">
+              <input type="date" id="inp-batch-date" style="padding:8px 10px;border-radius:10px;border:none;background:var(--fill);font:inherit;font-size:13px">
+              <button class="btn" id="btn-export-day" onclick="exportBatch('day')">导出整天</button>
+            </span>
+          </div>
+          <div id="batch-box" style="margin-top:14px">
+            <div class="none">还没有导出批次</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>本地控制台 127.0.0.1:8899 · 所有操作仅作用于本机考试录像系统</footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let OVERVIEW = null;
+let CAMERAS = null;
+let EXAM_BUSY = false;
+
+const $ = (id) => document.getElementById(id);
+
+function toast(msg, ms = 2800) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window.__toastT);
+  window.__toastT = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("json")) return res.json();
+  return res;
+}
+
+function setDot(id, cls) { const e = $(id); e.className = "dot " + (cls || ""); }
+function pad(n) { return String(n).padStart(2, "0"); }
+
+function fmtClock(ts) {
+  const d = new Date(ts * 1000);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+// ---------------- cameras
+function camSignature(d) {
+  return JSON.stringify({ v: (d.video || []).map(c => c.id || c.name), a: d.audio || [] });
+}
+
+function applyCameras(data) {
+  const sel = $("sel-camera");
+  const as = $("sel-audio");
+  const sig = camSignature(data);
+  const isFirst = sel.options.length === 0 && !CAMERAS;
+  CAMERAS = data;
+  if (!isFirst && sel.dataset.sig === sig) return;
+  const prev = sel.value;
+  const prevA = as.value;
+  sel.innerHTML = "";
+  (data.video || []).forEach(c => {
+    const o = document.createElement("option");
+    o.value = c.id || c.name; o.textContent = c.label || c.name;
+    sel.appendChild(o);
+  });
+  if (!data.video || !data.video.length) sel.innerHTML = '<option value="">未发现摄像头</option>';
+  else if (prev && data.video.some(c => (c.id || c.name) === prev)) sel.value = prev;
+  as.innerHTML = "";
+  (data.audio || []).forEach(a => {
+    const o = document.createElement("option");
+    o.value = a; o.textContent = a;
+    as.appendChild(o);
+  });
+  if (prevA && (data.audio || []).includes(prevA)) as.value = prevA;
+  sel.dataset.sig = sig;
+  if (isFirst || prev !== sel.value || !sel.dataset.inited) onCameraChange(true);
+}
+
+async function refreshCameras() {
+  toast("正在识别摄像头…", 8000);
+  try {
+    const data = await api("/api/cameras?force=1");
+    applyCameras(data);
+    toast("摄像头识别完成");
+  } catch (e) { toast("识别失败：" + e, 5000); }
+}
+
+async function pollCameras() {
+  try { applyCameras(await api("/api/cameras")); } catch (e) { /* ignore */ }
+}
+
+function currentCamera() {
+  if (!CAMERAS) return null;
+  const id = $("sel-camera").value;
+  return (CAMERAS.video || []).find(c => (c.id || c.name) === id) || null;
+}
+
+function onCameraChange(keepRes) {
+  const cam = currentCamera();
+  const resSel = $("sel-res");
+  resSel.innerHTML = "";
+  if (!cam || !cam.formats || !cam.formats.length) return;
+  const seen = new Set();
+  const list = [];
+  cam.formats.forEach(f => {
+    const key = f.width + "x" + f.height + "|" + f.codec;
+    if (!seen.has(key)) { seen.add(key); list.push(f); }
+  });
+  list.forEach(f => {
+    const o = document.createElement("option");
+    o.value = f.width + "x" + f.height + "|" + f.codec;
+    o.textContent = `${f.width}×${f.height} (${f.codec})`;
+    resSel.appendChild(o);
+  });
+  onResChange();
+}
+
+function onResChange() {
+  const cam = currentCamera();
+  const resSel = $("sel-res");
+  const fpsSel = $("sel-fps");
+  fpsSel.innerHTML = "";
+  if (!cam) return;
+  const key = resSel.value;
+  const [res, codec] = key.split("|");
+  const [w, h] = res.split("x").map(Number);
+  const fpsSet = new Set(cam.formats.filter(f => f.width === w && f.height === h && f.codec === codec).map(f => f.fps));
+  Array.from(fpsSet).sort((a, b) => b - a).forEach(fps => {
+    const o = document.createElement("option");
+    o.value = fps; o.textContent = fps + " fps" + (fps >= 30 ? "（高帧率）" : "");
+    fpsSel.appendChild(o);
+  });
+  if (fpsSet.has(30)) fpsSel.value = "30";
+}
+
+function onBrInput() {
+  const v = Number($("rng-br").value);
+  $("val-br").textContent = v + " Mbps";
+  $("badge-br").textContent = v + " Mbps";
+}
+
+// ---------------- settings apply
+function readForm() {
+  const cam = $("sel-camera").value;
+  const key = $("sel-res").value || "1280x720|";
+  const [res, codec] = key.split("|");
+  const [w, h] = res.split("x").map(Number);
+  const fps = Number($("sel-fps").value || 30);
+  return {
+    video_device: cam,
+    width: w, height: h, fps: fps, input_codec: codec || "",
+    bitrate_mbps: Number($("rng-br").value),
+    audio_enabled: $("chk-audio").checked,
+    audio_device: $("sel-audio").value || "",
+    export_dir: $("inp-dir").value.trim() || undefined,
+    restart_capture: true
+  };
+}
+
+async function applySettings() {
+  const body = readForm();
+  if (!body.video_device) { toast("请先选择摄像头"); return; }
+  $("btn-apply").disabled = true;
+  $("btn-apply").textContent = "正在应用…";
+  try {
+    const r = await api("/api/apply", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+    if (r.ok) toast("已应用：" + (r.steps || []).join(" · "), 4000);
+    else toast("应用失败：" + (r.error || "未知错误"), 6000);
+  } catch (e) { toast("应用失败：" + e); }
+  $("btn-apply").disabled = false;
+  $("btn-apply").textContent = "应用拍摄设置";
+  await refreshOverview();
+}
+
+async function saveDir() {
+  const dir = $("inp-dir").value.trim();
+  if (!dir) { toast("请输入导出路径"); return; }
+  const r = await api("/api/apply", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ export_dir: dir, restart_capture: false })
+  });
+  if (r.ok) toast("导出路径已保存"); else toast("保存失败：" + (r.error || ""), 5000);
+  await loadExports();
+}
+
+async function openFolder() {
+  await api("/api/open-folder", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+}
+
+// ---------------- exam control
+async function startExam() {
+  if (EXAM_BUSY) return;
+  const phase = OVERVIEW && OVERVIEW.exam ? OVERVIEW.exam.phase : "idle";
+  if (phase !== "idle") return;
+  if (!OVERVIEW || !OVERVIEW.settings.video_device) { toast("请先选择摄像头"); return; }
+  EXAM_BUSY = true;
+  $("btn-exam-start").disabled = true;
+  $("btn-exam-start").textContent = "正在准备…";
+  $("exam-title").textContent = "正在准备考试…";
+  $("exam-sub").textContent = "正在连接摄像头与录像服务，请稍候（约 10 秒）";
+  try {
+    const r = await api("/api/exam/start", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+    if (r.ok) toast("考试已开始，正在录制", 3500);
+    else toast("开始失败：" + (r.error || "未知错误"), 6000);
+  } catch (e) { toast("开始失败：" + e, 6000); }
+  EXAM_BUSY = false;
+  $("btn-exam-start").textContent = "▶ 开始考试";
+  await refreshOverview();
+}
+
+async function stopExam() {
+  if (EXAM_BUSY) return;
+  EXAM_BUSY = true;
+  $("btn-exam-stop").disabled = true;
+  try {
+    const r = await api("/api/exam/stop", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+    if (r.ok) toast("考试已结束，正在保存整场录像…", 4000);
+    else toast("停止失败：" + (r.error || "未知错误"), 6000);
+  } catch (e) { toast("停止失败：" + e, 6000); }
+  EXAM_BUSY = false;
+  await refreshOverview();
+}
+
+function renderExam(ex, o) {
+  const phase = ex.phase || "idle";
+  const busy = phase !== "idle";
+  const ring = $("exam-ring");
+  ring.className = "ring" + (phase === "recording" ? " rec" : phase === "exporting" ? " export" : "");
+  ring.textContent = phase === "recording" ? "🔴" : (phase === "exporting" || phase === "preparing") ? "⏳" : "🎓";
+
+  $("btn-exam-start").disabled = EXAM_BUSY || busy;
+  $("btn-exam-stop").disabled = EXAM_BUSY || phase !== "recording";
+
+  const segs = ex.segments || [];
+  const liveSeg = segs.find(s => s.ongoing);
+
+  if (phase === "preparing") {
+    $("exam-title").textContent = "正在准备考试…";
+    $("exam-sub").textContent = "正在连接摄像头与录像服务，请稍候";
+  } else if (phase === "recording") {
+    const elapsed = ex.elapsed_sec + Math.max(0, Date.now() / 1000 - (o.clock || Date.now() / 1000));
+    $("exam-title").textContent = "考试进行中";
+    let sub = `开始 ${fmtClock(ex.start_at)} · 已录 ${fmtDur(elapsed)}`;
+    if (liveSeg) sub += ` · 第 ${liveSeg.index} 位考生正在台上`;
+    $("exam-sub").textContent = sub;
+  } else if (phase === "exporting") {
+    $("exam-title").textContent = "已停止考试";
+    $("exam-sub").textContent = "正在保存整场录像到导出文件夹，请稍候…";
+  } else {
+    $("exam-title").textContent = "未开始考试";
+    if (ex.end_at && ex.export_name) {
+      if (ex.export_status === "failed") {
+        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · 整场保存失败：${ex.export_error || "未知原因"}`;
+      } else {
+        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · ${segs.length} 位考生 · 整场录像已保存（${ex.export_name}）`;
+      }
+    } else {
+      $("exam-sub").textContent = "准备好后点击「开始考试」，整场连续录制并自动按考生分段。";
+    }
+  }
+
+  // 考生段列表
+  $("seg-count").textContent = segs.length ? `共 ${segs.length} 段` : "";
+  if (!segs.length) {
+    $("segs").innerHTML = `<div class="none">${phase === "recording" ? "等待考生上台…" : "还没有考生上场"}</div>`;
+  } else {
+    $("segs").innerHTML = segs.map(s => {
+      const range = s.ongoing ? `${fmtClock(s.start)} – 进行中` : `${fmtClock(s.start)} – ${fmtClock(s.end)}`;
+      const dur = fmtDur(s.duration_sec);
+      return `<div class="seg${s.ongoing ? " ongoing" : ""}">
+        <div class="no">${s.index}</div>
+        <div class="time">第 ${s.index} 位考生${s.ongoing ? '<span class="tag-live">进行中</span>' : ""}<small>${range}</small></div>
+        <div class="dur">${dur}</div>
+      </div>`;
+    }).join("");
+  }
+
+  // 非空闲时锁定拍摄设置，避免考试中重启采集
+  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "chk-audio", "sel-audio", "btn-apply"].forEach(id => {
+    const el = $(id);
+    if (el) el.disabled = busy;
+  });
+}
+
+// ---------------- overview / snapshot / exports
+function renderOverview(o) {
+  OVERVIEW = o;
+  const s = o.settings;
+  const ex = o.exam || {};
+
+  setDot("dot-frigate", o.frigate.ok ? "ok" : "bad");
+  $("txt-frigate").textContent = o.frigate.ok ? ("Frigate " + (o.frigate.version || "")) : "Frigate 离线";
+  setDot("dot-capture", o.capture.running ? "ok" : "bad");
+  $("txt-capture").textContent = o.capture.running ? "采集运行中" : "采集未运行";
+  const diskOk = o.disk && o.disk.free_gb > 10;
+  setDot("dot-disk", diskOk ? "ok" : "warn");
+  $("txt-disk").textContent = o.disk ? ("剩余 " + o.disk.free_gb + " GB") : "存储未知";
+
+  $("badge-res").textContent = s.width + "×" + s.height;
+  $("badge-fps").textContent = s.fps + " fps";
+  $("badge-br").textContent = s.bitrate_mbps + " Mbps";
+  $("badge-audio").textContent = s.audio_enabled ? "音频 开" : "音频 关";
+  if (document.activeElement !== $("inp-dir")) $("inp-dir").value = s.export_dir || "";
+  if (document.activeElement !== $("inp-manual") && !$("inp-manual").value) $("inp-manual").value = s.manual_dir || "";
+  $("rng-br").value = s.bitrate_mbps;
+  $("val-br").textContent = s.bitrate_mbps + " Mbps";
+  $("chk-audio").checked = !!s.audio_enabled;
+
+  renderExam(ex, o);
+
+  const cam = o.frigate.camera || {};
+  const online = o.frigate.ok && o.capture.running && cam.camera_fps > 0;
+  $("live-badge").className = "live" + (online ? " on" : "");
+  $("live-text").textContent = online ? "LIVE" : "离线";
+  if (!online) {
+    $("preview-img").style.display = "none";
+    $("preview-empty").style.display = "block";
+    $("preview-empty").textContent = o.capture.running ? "正在连接画面…" : "等待画面";
+  }
+}
+
+async function refreshOverview() {
+  try {
+    renderOverview(await api("/api/overview"));
+  } catch (e) {
+    setDot("dot-frigate", "bad");
+    $("txt-frigate").textContent = "控制服务未连接";
+  }
+}
+
+let snapBusy = false;
+async function refreshSnapshot() {
+  if (snapBusy) return;
+  const o = OVERVIEW;
+  const online = o && o.frigate.ok && o.capture.running && o.frigate.camera && o.frigate.camera.camera_fps > 0;
+  if (!online) return;
+  snapBusy = true;
+  try {
+    const res = await fetch("/api/snapshot?t=" + Date.now());
+    if (res.status === 200) {
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const img = $("preview-img");
+      const old = img.src;
+      img.onload = () => { if (old.startsWith("blob:")) URL.revokeObjectURL(old); };
+      img.src = url;
+      img.style.display = "block";
+      $("preview-empty").style.display = "none";
+    }
+  } catch (e) { /* ignore */ }
+  snapBusy = false;
+}
+
+async function loadExports() {
+  try {
+    const d = await api("/api/exports");
+    const box = $("files");
+    if (!d.files || !d.files.length) { box.innerHTML = '<div class="none">还没有保存的录像</div>'; return; }
+    box.innerHTML = d.files.map(f =>
+      `<div class="file"><span class="name" title="${f.name}">${f.name}</span><span class="meta">${f.size_mb} MB · ${f.mtime}</span></div>`
+    ).join("");
+  } catch (e) { /* ignore */ }
+}
+
+
+// ---------------- 考务 / 考序表 / 手动素材 / 批量导出
+let BATCH = null;
+
+function initBatchDate() {
+  if (!$("inp-batch-date").value) {
+    const d = new Date();
+    $("inp-batch-date").value = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  }
+}
+
+async function loadRoster() {
+  try {
+    const d = await api("/api/roster");
+    if (d.meta) {
+      if (document.activeElement !== $("meta-room")) $("meta-room").value = d.meta.room || "";
+      if (document.activeElement !== $("meta-session")) $("meta-session").value = d.meta.session || "";
+    }
+    const n = (d.students || []).length;
+    $("roster-status").textContent = n ? `已载入考序表：${n} 位考生（${d.source_name || "CSV"}）` : "未载入考序表（不载入时导出文件会落到「待定_xx」）";
+  } catch (e) { /* ignore */ }
+}
+
+async function saveExamMeta() {
+  await api("/api/exam_meta", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({room: $("meta-room").value.trim(), session: $("meta-session").value.trim()})
+  });
+}
+
+async function uploadRoster(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f) return;
+  try {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    const b64 = btoa(bin);
+    const r = await api("/api/roster", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({filename: f.name, content_b64: b64})
+    });
+    if (r.ok) { toast(`考序表已载入：${r.count} 位考生`, 3500); await loadRoster(); }
+    else toast("考序表载入失败：" + (r.error || ""), 6000);
+  } catch (e) { toast("考序表载入失败：" + e, 6000); }
+  inp.value = "";
+}
+
+async function scanManual() {
+  const dir = $("inp-manual").value.trim();
+  if (!dir) { toast("请填写手动素材文件夹路径"); return; }
+  $("btn-scan-manual").disabled = true;
+  try {
+    const r = await api("/api/manual/scan", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({dir})
+    });
+    if (r.ok) { toast(`已发现 ${r.count} 个手动录制视频`, 3500); renderManual(r.count); }
+    else toast("扫描失败：" + (r.error || ""), 6000);
+  } catch (e) { toast("扫描失败：" + e, 6000); }
+  $("btn-scan-manual").disabled = false;
+}
+
+function renderManual(count) {
+  $("manual-status").textContent = count ? `已发现 ${count} 个手动录制视频（导出时按时间顺序接在 Frigate 分段后对号）` : "未扫描手动素材";
+}
+
+async function exportBatch(mode) {
+  if (mode === "session" && OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.phase === "recording") {
+    toast("正在考试中，请先点「停止考试」再导出"); return;
+  }
+  const body = {mode, include_manual: $("chk-include-manual").checked};
+  if (mode === "day") {
+    const d = $("inp-batch-date").value;
+    if (!d) { toast("请选择要导出的日期"); return; }
+    body.date = d;
+  }
+  try {
+    const r = await api("/api/batch/create", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+    if (r.ok) { toast("已开始导出，按考序表自动命名", 3500); BATCH = r.batch; renderBatch(); }
+    else toast("导出失败：" + (r.error || "未知错误"), 6000);
+  } catch (e) { toast("导出失败：" + e, 6000); }
+}
+
+async function retryBatch() {
+  const r = await api("/api/batch/retry", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  if (r.ok) toast(r.message || "已重新开始失败项"); else toast("重试失败：" + (r.error || ""), 5000);
+  await refreshBatch();
+}
+
+async function zipBatch() {
+  const r = await api("/api/batch/zip", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  if (r.ok) toast("正在打包 ZIP…"); else toast("打包失败：" + (r.error || ""), 5000);
+  await refreshBatch();
+}
+
+function batchStatusText(b) {
+  const total = b.items.length;
+  const done = b.items.filter(i => i.status === "done").length;
+  const failed = b.items.filter(i => i.status === "failed").length;
+  const st = {queued: "排队中", running: "导出中", done: "已完成", partial: "部分失败", failed: "失败"}[b.status] || b.status;
+  return {total, done, failed, text: `${st} · 已完成 ${done}/${total}` + (failed ? ` · 失败 ${failed}` : "")};
+}
+
+function renderBatch() {
+  const box = $("batch-box");
+  const b = BATCH;
+  if (!b) { box.innerHTML = '<div class="none">还没有导出批次</div>'; return; }
+  const st = batchStatusText(b);
+  const pct = st.total ? Math.round(st.done / st.total * 100) : 0;
+  const running = b.status === "queued" || b.status === "running";
+  const canRetry = !running && st.failed > 0;
+  const canZip = !running && st.done > 0 && b.zip_status !== "running";
+  let zipTxt = "";
+  if (b.zip_status === "running") zipTxt = "正在打包 ZIP…";
+  else if (b.zip_status === "done") zipTxt = "ZIP 已生成：" + (b.zip_file || "").split(/[\\/]/).pop();
+  else if (b.zip_status === "failed") zipTxt = "ZIP 打包失败：" + (b.zip_error || "");
+  const itemsHtml = b.items.map(it => {
+    const cls = it.status === "done" ? "ok" : it.status === "failed" ? "bad" : it.status === "running" ? "run" : "wait";
+    const stTxt = {done: "完成", failed: "失败", running: "导出中", pending: "等待"}[it.status] || it.status;
+    const srcTxt = it.source === "manual" ? "手动" : "Frigate";
+    const meta = `${srcTxt} · ${fmtClock(it.start)}–${fmtClock(it.end)} · ${fmtDur(it.end - it.start)}` + (it.has_audio === false ? " · 无音轨" : "");
+    const err = it.status === "failed" && it.error ? `<small style="color:var(--red)">${it.error}</small>` : "";
+    const mcls = (it.match === "已对号" || it.match === "人工校对") ? "ok" : "";
+    return `<div class="bitem">
+      <div class="idx">${it.index}</div>
+      <div class="nm" title="${it.final_name}">${it.final_name}<small>${meta}</small>${err}</div>
+      <span class="pill match ${mcls}">${it.match}</span>
+      <span class="pill ${cls}">${stTxt}</span>
+    </div>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="batch-head">
+      <div class="lbl">${b.label || b.id}</div>
+      <div class="st">${st.text}</div>
+    </div>
+    <div class="progress ${b.status === 'done' ? 'done' : (b.status === 'failed' ? 'failed' : '')}"><i style="width:${pct}%"></i></div>
+    <div class="btns" style="margin-top:4px">
+      <button class="btn small" ${canRetry ? "" : "disabled"} onclick="retryBatch()">失败重试</button>
+      <button class="btn small" ${canZip ? "" : "disabled"} onclick="zipBatch()">打包 ZIP</button>
+      <button class="btn small" onclick="window.open('/review','_blank')">人工校对页</button>
+    </div>
+    <div class="hint" id="zip-status" style="margin-top:6px">${zipTxt}</div>
+    <div class="bitems">${itemsHtml || '<div class="none">没有条目</div>'}</div>`;
+}
+
+async function refreshBatch() {
+  try {
+    const d = await api("/api/batch");
+    const prev = BATCH && BATCH.id;
+    BATCH = d.batch || null;
+    renderBatch();
+  } catch (e) { /* ignore */ }
+}
+
+function initFromSettings(s) {
+  if (s.video_device) {
+    const sel = $("sel-camera");
+    if (Array.from(sel.options).some(o => o.value === s.video_device)) sel.value = s.video_device;
+  }
+  onCameraChange();
+  const resSel = $("sel-res");
+  const want = `${s.width}x${s.height}|${s.input_codec || ""}`;
+  const opt = Array.from(resSel.options).find(o => o.value === want)
+    || Array.from(resSel.options).find(o => o.value.startsWith(`${s.width}x${s.height}|`));
+  if (opt) {
+    resSel.value = opt.value;
+    onResChange();
+    const fpsSel = $("sel-fps");
+    if (Array.from(fpsSel.options).some(o => o.value == s.fps)) fpsSel.value = String(s.fps);
+  }
+  if (s.audio_device) {
+    const as = $("sel-audio");
+    if (Array.from(as.options).some(o => o.value === s.audio_device)) as.value = s.audio_device;
+  }
+}
+
+async function boot() {
+  initBatchDate();
+  await refreshCameras();
+  await refreshOverview();
+  if (OVERVIEW) initFromSettings(OVERVIEW.settings);
+  await loadExports();
+  await loadRoster();
+  try {
+    const m = await api("/api/manual");
+    if (!OVERVIEW || !$("inp-manual").value) $("inp-manual").value = m.dir || "";
+    renderManual((m.assets || []).length);
+  } catch (e) { /* ignore */ }
+  await refreshBatch();
+  $("meta-room").addEventListener("change", saveExamMeta);
+  $("meta-session").addEventListener("change", saveExamMeta);
+  setInterval(refreshOverview, 2000);
+  setInterval(refreshSnapshot, 1200);
+  setInterval(loadExports, 6000);
+  setInterval(pollCameras, 8000);
+  setInterval(refreshBatch, 2500);
+}
+boot();
+</script>
+</body>
+</html>

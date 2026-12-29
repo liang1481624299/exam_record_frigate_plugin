@@ -1,0 +1,25 @@
+logLevel: info
+logDestinations: [stdout]
+api: no
+metrics: no
+pprof: no
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: :18554
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+
+paths:
+  all_others:

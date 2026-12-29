@@ -1,0 +1,85 @@
+mqtt:
+  enabled: false
+
+detectors:
+  ov:
+    type: openvino
+    device: CPU
+
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  path: /openvino-model/ssdlite_mobilenet_v2.xml
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+record:
+  enabled: true
+  continuous:
+    days: 0
+  motion:
+    days: 0
+  detections:
+    pre_capture: 0
+    post_capture: 0
+    retain:
+      days: 0
+  alerts:
+    pre_capture: 10
+    post_capture: 10
+    retain:
+      days: 3
+  export:
+    max_concurrent: 4
+
+snapshots:
+  retain:
+    default: 3
+
+review:
+  alerts:
+    labels:
+      - person
+    required_zones:
+      - exam_zone
+
+cameras:
+  exam:
+    enabled: true
+    ffmpeg:
+      inputs:
+        - path: rtsp://host.docker.internal:18554/exam
+          input_args: preset-rtsp-generic
+          roles:
+            - detect
+            - record
+      output_args:
+        record: preset-record-generic-audio-aac
+    detect:
+      enabled: true
+      fps: 3
+      width: 960
+      height: 540
+    objects:
+      track:
+        - person
+    zones:
+      exam_zone:
+        # 默认整幅画面；考前在 Frigate 界面按考场实际位置画框调整
+        coordinates: "0,0,1,0,1,1,0,1"
+        objects:
+          - person
+    record:
+      enabled: true
+      alerts:
+        retain:
+          days: 3
+        pre_capture: 10
+        post_capture: 10
+    snapshots:
+      enabled: true
+      required_zones:
+        - exam_zone
+
+version: 0.18-0

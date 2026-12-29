@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""frigate_test_plugin 跨平台启动主程序（Windows / Linux / macOS 通用）
+
+用法：
+    python launcher.py start [--capture]   启动 Frigate 容器 + 控制台服务(8899)，并打开浏览器
+    python launcher.py stop [--all]        停止采集与控制台服务（--all 同时停 Frigate 容器）
+    python launcher.py status              查看运行状态
+
+环境变量：
+    FRIGATE_IMAGE       指定 Frigate 镜像（默认自动从本机已有镜像中选择）
+    FRIGATE_NO_BROWSER  设为 1 时不自动打开浏览器
+"""
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+SERVER_PID = DATA / "server.pid"
+CAPTURE_PID = DATA / "capture.pid"
+PORT = 8899
+URL = f"http://127.0.0.1:{PORT}"
+CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+# 本机已有镜像的优先顺序（国内源）
+IMAGE_CANDIDATES = [
+    "docker.cnb.cool/frigate-cn/frigate:stable",
+    "ghcr.dockerproxy.net/blakeblackshear/frigate:stable",
+    "ghcr.io/blakeblackshear/frigate:stable",
+    "blakeblackshear/frigate:stable",
+]
+
+
+class _Res:
+    returncode = 127
+    stdout = ""
+    stderr = ""
+
+
+def run(cmd, timeout=60, env=None, cwd=ROOT):
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=env, cwd=str(cwd), creationflags=CREATE_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        r = _Res()
+        r.stderr = f"找不到命令: {cmd[0]}"
+        return r
+    except subprocess.TimeoutExpired:
+        r = _Res()
+        r.stderr = f"命令超时: {' '.join(cmd)}"
+        return r
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        if IS_WIN:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            code = ctypes.c_ulong(0)
+            ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(h)
+            return code.value == 259
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def kill_pid(pid):
+    try:
+        pid = int(pid)
+        if IS_WIN:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, creationflags=CREATE_NO_WINDOW)
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        for _ in range(25):
+            time.sleep(0.1)
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def kill_pid_file(pid_file):
+    try:
+        if pid_file.exists():
+            pid = int(pid_file.read_text().strip())
+            if pid_alive(pid):
+                kill_pid(pid)
+            pid_file.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def wait_port(port, timeout=20, host="127.0.0.1"):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return True
+        except Exception:
+            time.sleep(0.3)
+    return False
+
+
+def compose_cmd():
+    r = run(["docker", "compose", "version"], timeout=15)
+    if r.returncode == 0:
+        return ["docker", "compose"]
+    r = run(["docker-compose", "version"], timeout=15)
+    if r.returncode == 0:
+        return ["docker-compose"]
+    return None
+
+
+def pick_image():
+    env_img = (os.environ.get("FRIGATE_IMAGE") or "").strip()
+    if env_img:
+        return env_img
+    r = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=25)
+    have = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+    for c in IMAGE_CANDIDATES:
+        if c in have:
+            return c
+    for h in have:
+        if "frigate" in h.lower():
+            return h
+    return None
+
+
+def server_python():
+    if IS_WIN:
+        pw = ROOT / "tools" / "python" / "pythonw.exe"
+        if pw.exists():
+            return str(pw)
+    return sys.executable or "python3"
+
+
+def start_server():
+    DATA.mkdir(parents=True, exist_ok=True)
+    kill_pid_file(SERVER_PID)
+    py = server_python()
+    out = open(DATA / "server.out.log", "ab")
+    err = open(DATA / "server.err.log", "ab")
+    kw = {"stdout": out, "stderr": err, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
+    if IS_WIN:
+        kw["creationflags"] = CREATE_NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    p = subprocess.Popen([py, str(ROOT / "server" / "app.py")], **kw)
+    out.close()
+    err.close()
+    return p
+
+
+def api_post(path, body=None, timeout=30):
+    data = json.dumps(body or {}).encode("utf-8")
+    req = urllib.request.Request(URL + path, data=data,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def cmd_start(args):
+    print("== frigate_test_plugin 跨平台启动器 ==")
+    r = run(["docker", "info"], timeout=25)
+    if r.returncode != 0:
+        print("[错误] 无法连接 Docker 服务。请确认 Docker 已启动（Windows: Docker Desktop；Linux: systemctl start docker）。")
+        if (r.stderr or "").strip():
+            print("       " + r.stderr.strip().splitlines()[-1][:200])
+        return 1
+    comp = compose_cmd()
+    if not comp:
+        print("[错误] 未找到 docker compose（或 docker-compose）")
+        return 1
+    img = pick_image()
+    if not img:
+        print("[错误] 本机没有可用的 Frigate 镜像。请先拉取镜像，或设置环境变量 FRIGATE_IMAGE 指定。")
+        return 1
+
+    env = os.environ.copy()
+    env["FRIGATE_IMAGE"] = img
+    print(f"[1/3] 启动 Frigate 容器（镜像: {img}）...")
+    r = run(comp + ["up", "-d"], timeout=240, env=env)
+    if r.returncode != 0:
+        print("[错误] docker compose up 失败：")
+        print((r.stderr or r.stdout or "").strip()[-600:])
+        return 1
+
+    print("[2/3] 启动控制台服务...")
+    start_server()
+    if not wait_port(PORT, 25):
+        print("[错误] 控制台服务未能在 8899 端口启动，请查看 data/server.err.log")
+        return 1
+
+    if "--capture" in args:
+        try:
+            res = api_post("/api/capture/start")
+            print("      采集:", res.get("message") or res)
+        except Exception as e:
+            print("      [警告] 启动采集失败:", e)
+
+    print(f"[3/3] 控制台就绪: {URL}")
+    if os.environ.get("FRIGATE_NO_BROWSER") not in ("1", "true", "True"):
+        try:
+            webbrowser.open(URL)
+        except Exception:
+            pass
+    return 0
+
+
+def cmd_stop(args):
+    try:
+        api_post("/api/capture/stop", timeout=3)
+    except Exception:
+        pass
+    kill_pid_file(CAPTURE_PID)
+    kill_pid_file(SERVER_PID)
+    print("已停止采集与控制台服务")
+    if "--all" in args:
+        comp = compose_cmd()
+        if comp:
+            run(comp + ["down"], timeout=180)
+            print("已停止 Frigate 容器")
+    return 0
+
+
+def cmd_status(args):
+    print("== frigate_test_plugin 状态 ==")
+    r = run(["docker", "ps", "--filter", "name=frigate", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
+    print("Frigate 容器:", (r.stdout or "").strip().replace("\n", " | ") or "未运行")
+    try:
+        with urllib.request.urlopen(URL + "/api/overview", timeout=5) as resp:
+            info = json.loads(resp.read().decode("utf-8", "replace"))
+        cap = info.get("capture", {})
+        fr = info.get("frigate", {})
+        print("控制台服务  : 运行中 (8899)")
+        print("采集        :", "运行中 pid=%s" % cap.get("pid") if cap.get("running") else "未运行")
+        print("Frigate    :", ("正常，版本 " + str(fr.get("version"))) if fr.get("ok") else ("未连接 " + str(fr.get("error", ""))))
+    except Exception:
+        print("控制台服务  : 未运行")
+    return 0
+
+
+def main(argv):
+    cmd = (argv[1] if len(argv) > 1 else "start").lower()
+    args = argv[2:]
+    os.chdir(str(ROOT))
+    if cmd in ("start", "up"):
+        return cmd_start(args)
+    if cmd in ("stop", "down"):
+        return cmd_stop(args)
+    if cmd == "restart":
+        cmd_stop([])
+        time.sleep(1)
+        return cmd_start(args)
+    if cmd == "status":
+        return cmd_status(args)
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

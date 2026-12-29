@@ -1,0 +1,22 @@
+services:
+  frigate:
+    # 镜像可通过环境变量 FRIGATE_IMAGE 覆盖；launcher.py 会自动从本机已有镜像中选择
+    image: ${FRIGATE_IMAGE:-ghcr.dockerproxy.net/blakeblackshear/frigate:stable}
+    pull_policy: never
+    container_name: frigate
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: "512mb"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Linux 下容器访问宿主机（Windows/macOS 也兼容）
+    tmpfs:
+      - /tmp/cache:size=1000000000
+    ports:
+      - "8971:8971"   # Web 界面 (https, 自签证书)
+      - "8554:8554"   # Frigate 内置 go2rtc RTSP
+      - "8555:8555"   # Frigate WebRTC (tcp/udp)
+    volumes:
+      - ./config:/config          # 相对路径：Windows / Linux / macOS 通用
+      - ./media:/media/frigate
+    environment:
+      TZ: Asia/Shanghai
