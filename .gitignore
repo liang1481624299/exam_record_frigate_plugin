@@ -1,11 +1,17 @@
-# 运行期数据：录制、导出、日志、PID、会话与考务状态
-bin/data/
-bin/exports/
-bin/media/
+# 运行期数据
+data/*
+!data/config/
+data/config/*
+!data/config/config.yaml
+!data/config/mediamtx.yml
 *.log
 *.pid
 
-# 外部工具二进制（ffmpeg / ffprobe / mediamtx / 便携 Python），按 README 自行放置
+# 导出成品与录制原始文件
+exports/
+recordings/
+
+# 外部工具二进制（ffmpeg / ffprobe / mediamtx / 便携 Python），随 bin 一起运行
 bin/tools/
 
 # Python 缓存
@@ -13,10 +19,7 @@ __pycache__/
 *.pyc
 *.pyo
 
-# 运行期配置与密钥：只保留可公开的模板配置
-bin/config/*
-!bin/config/config.yaml
-!bin/config/mediamtx.yml
+# 密钥与临时证书
 auto.crt
 auto.key
 .jwt_secret

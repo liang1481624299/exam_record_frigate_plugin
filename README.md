@@ -117,20 +117,23 @@ exam_record_frigate_plugin/                 （Windows: D:\exam_record_frigate_p
 ├─ 启动控制台.sh / 停止控制台.sh             Linux 入口
 ├─ 启动控制台.command / 停止控制台.command   macOS 双击入口
 ├─ frontend/                   自制前端（index.html / review.html，单文件，Apple HIG 风格）
-├─ bin/                        后端、配置、工具与运行期数据统一放这里
+├─ bin/                        运行必需的程序与工具
 │  ├─ launcher.py              跨平台启动主程序（start/stop/status/restart，Windows/Linux/macOS 共用）
 │  ├─ server/app.py            自制后端（纯 Python 标准库：按平台枚举摄像头/音频、管采集、调 Frigate API、代理截图、导出搬运）
-│  ├─ docker-compose.yml       Frigate 容器（镜像取 ${FRIGATE_IMAGE:-默认镜像}；相对路径 ./config、./media；host.docker.internal:host-gateway）
+│  ├─ docker-compose.yml       Frigate 容器（镜像取 ${FRIGATE_IMAGE:-默认镜像}；挂载 ../data/config、../recordings）
+│  └─ tools/                   ffmpeg/ffprobe/mediamtx（各平台同名文件：Windows 为 .exe，Linux 无后缀）、Windows 便携 python\
+├─ data/                       运行数据
 │  ├─ config/config.yaml       Frigate 配置（由后端按分辨率自动重写，改完 docker cp 进容器并重启）
 │  ├─ config/mediamtx.yml      mediamtx 配置（只开 RTSP :18554）
-│  ├─ media/                   Frigate /media/frigate（recordings/ clips/ exports/）
-│  ├─ exports/                 默认导出目录（界面可改；手动片段在 exports/manual/）
-│  ├─ data/                    settings.json（当前参数）、日志、pid 文件、考务与批次状态
-│  ├─ tools/                   ffmpeg/ffprobe/mediamtx（各平台同名文件：Windows 为 .exe，Linux 无后缀）、Windows 便携 python\
-│  ├─ docs/操作步骤与命令记录.md   所有操作步骤、命令、踩坑与修复记录
-│  └─ skills/                  多设备通用 SKILL.md
+│  └─ settings.json / 日志 / pid / 考务与批次状态 / 预留账号数据（account.json）
+├─ exports/                    导出成品目录（界面可改；手动片段在 exports/manual/）
+├─ recordings/                 录制原始文件（Frigate /media/frigate：recordings/ clips/ exports/）
+├─ docs/操作步骤与命令记录.md   所有操作步骤、命令、踩坑与修复记录
+├─ skills/                     多设备通用 SKILL.md
 └─ README.md
 ```
+
+**预留功能（默认不启用）**：账号与考场信息下发。`bin/server/app.py` 中 `ACCOUNT_FEATURE_ENABLED = False`，已预留 `/api/account/status`、`/api/account/login`、`/api/account/logout`、`/api/account/exam-info` 接口和前端「账号与考场信息（预留）」卡片；后续接入服务端下发操作员账号、考场信息与人员名单后把开关打开即可。
 
 **跨平台差异（已写进 `bin/server/app.py`）**
 

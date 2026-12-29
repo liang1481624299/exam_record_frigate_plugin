@@ -34,7 +34,8 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent   # bin/：运行必需的程序与工具
+PROJECT_ROOT = ROOT.parent                      # 项目根目录
 TOOLS = ROOT / "tools"
 
 
@@ -91,13 +92,17 @@ else:
 def _bin_exists(path):
     p = Path(path)
     return p.exists() and (IS_WIN or os.access(p, os.X_OK))
-CONF_DIR = ROOT / "config"
+CONF_DIR = PROJECT_ROOT / "data" / "config"
 CONFIG_YAML = CONF_DIR / "config.yaml"
 MEDIAMTX_YML = CONF_DIR / "mediamtx.yml"
-MEDIA_DIR = ROOT / "media"
-EXPORTS_DIR = ROOT / "exports"
-APP_DIR = ROOT.parent / "frontend"
-DATA_DIR = ROOT / "data"
+MEDIA_DIR = PROJECT_ROOT / "recordings"
+EXPORTS_DIR = PROJECT_ROOT / "exports"
+APP_DIR = PROJECT_ROOT / "frontend"
+DATA_DIR = PROJECT_ROOT / "data"
+ACCOUNT_FILE = DATA_DIR / "account.json"
+
+# 预留开关：后续接入服务端下发操作员账号、考场信息与人员名单；默认不启用
+ACCOUNT_FEATURE_ENABLED = False
 SETTINGS_FILE = DATA_DIR / "settings.json"
 STATE_FILE = DATA_DIR / "export_state.json"
 SESSION_FILE = DATA_DIR / "exam_session.json"
@@ -159,6 +164,104 @@ def load_settings():
 def save_settings(s):
     SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 账号 / 考场信息下发（预留，默认不启用）
+# 后续规划：控制台输入操作员账号（由服务端下发/校验），自动拉取该考场信息与人员名单，
+# 再用于开始考试、考生自动对号和导出命名。当前只保留数据结构与接口骨架。
+_IDLE_ACCOUNT = {
+    "logged_in": False,
+    "operator": None,          # {"username": "...", "display_name": "..."}
+    "room": "",                # 服务端下发的考场
+    "session": "",             # 服务端下发的场次
+    "roster": [],              # 服务端下发的人员名单
+    "service_url": "",         # 后续填服务端地址
+    "updated": None,
+}
+
+
+def load_account():
+    acc = dict(_IDLE_ACCOUNT)
+    if ACCOUNT_FILE.exists():
+        try:
+            cur = json.loads(ACCOUNT_FILE.read_text(encoding="utf-8"))
+            if isinstance(cur, dict):
+                acc.update(cur)
+        except Exception:
+            pass
+    return acc
+
+
+def save_account(acc):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ACCOUNT_FILE.write_text(json.dumps(acc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def account_status():
+    enabled = bool(ACCOUNT_FEATURE_ENABLED)
+    acc = load_account() if enabled else dict(_IDLE_ACCOUNT)
+    return {
+        "enabled": enabled,
+        "reserved": True,
+        "logged_in": bool(acc.get("logged_in")) if enabled else False,
+        "operator": acc.get("operator") if enabled else None,
+        "room": acc.get("room") if enabled else "",
+        "session": acc.get("session") if enabled else "",
+        "roster_count": len(acc.get("roster") or []) if enabled else 0,
+        "service_url": acc.get("service_url") if enabled else "",
+        "message": ("账号服务已启用" if enabled else
+                    "预留功能：后续支持服务端下发操作员账号、考场信息与人员名单，当前未启用"),
+    }
+
+
+def account_login(body):
+    if not ACCOUNT_FEATURE_ENABLED:
+        return {"ok": False, "enabled": False,
+                "error": "账号功能为预留功能，暂未启用"}
+    # 预留实现：真实接入时在这里请求服务端校验操作员账号，并保存返回的考场/名单
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    if not username:
+        return {"ok": False, "enabled": True, "error": "请输入操作员账号"}
+    acc = load_account()
+    acc.update({
+        "logged_in": True,
+        "operator": {"username": username, "display_name": username},
+        "updated": time.time(),
+    })
+    save_account(acc)
+    return {"ok": True, "enabled": True, "account": account_status()}
+
+
+def account_logout():
+    if not ACCOUNT_FEATURE_ENABLED:
+        return {"ok": False, "enabled": False,
+                "error": "账号功能为预留功能，暂未启用"}
+    acc = dict(_IDLE_ACCOUNT)
+    save_account(acc)
+    return {"ok": True, "enabled": True, "account": account_status()}
+
+
+def account_exam_info(body=None):
+    """预留：服务端下发/设置当前考场信息与名单。"""
+    if not ACCOUNT_FEATURE_ENABLED:
+        return {"ok": False, "enabled": False,
+                "error": "账号功能为预留功能，暂未启用"}
+    acc = load_account()
+    body = body or {}
+    changed = False
+    for k in ("room", "session", "service_url"):
+        if k in body:
+            acc[k] = str(body.get(k) or "").strip()
+            changed = True
+    if isinstance(body.get("roster"), list):
+        acc["roster"] = body.get("roster")
+        changed = True
+    if changed:
+        acc["updated"] = time.time()
+        save_account(acc)
+    return {"ok": True, "enabled": True, "account": account_status(),
+            "roster": acc.get("roster") or []}
 
 
 # ---------------------------------------------------------------- process mgmt（跨平台）
@@ -2130,6 +2233,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/manual_record/status":
                 self._json(manual_record_status())
                 return
+            if path == "/api/account/status":
+                self._json(account_status())
+                return
+            if path == "/api/account/exam-info":
+                self._json(account_exam_info())
+                return
             if path == "/review":
                 f = APP_DIR / "review.html"
                 if f.exists():
@@ -2214,6 +2323,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/manual_record/stop":
                 self._json(stop_manual_record())
+                return
+            if path == "/api/account/login":
+                self._json(account_login(body))
+                return
+            if path == "/api/account/logout":
+                self._json(account_logout())
+                return
+            if path == "/api/account/exam-info":
+                self._json(account_exam_info(body))
                 return
             if path == "/api/capture/start":
                 if session_exam_mode():

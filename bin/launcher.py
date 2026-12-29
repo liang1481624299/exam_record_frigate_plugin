@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""frigate_test_plugin 跨平台启动主程序（Windows / Linux / macOS 通用）
+"""exam_record_frigate_plugin 跨平台启动主程序（Windows / Linux / macOS 通用）
 
 用法：
     python launcher.py start [--capture]   启动 Frigate 容器 + 控制台服务(8899)，并打开浏览器
@@ -24,8 +24,9 @@ from pathlib import Path
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+ROOT = Path(__file__).resolve().parent          # bin/：运行必需的程序与工具
+PROJECT_ROOT = ROOT.parent                      # 项目根目录：data/、exports/、recordings/、frontend/
+DATA = PROJECT_ROOT / "data"
 SERVER_PID = DATA / "server.pid"
 CAPTURE_PID = DATA / "capture.pid"
 PORT = 8899
@@ -208,7 +209,7 @@ def api_post(path, body=None, timeout=30):
 
 
 def cmd_start(args):
-    print("== frigate_test_plugin 跨平台启动器 ==")
+    print("== exam_record_frigate_plugin 跨平台启动器 ==")
     r = run(["docker", "info"], timeout=25)
     if r.returncode != 0:
         print("[错误] 无法连接 Docker 服务。请确认 Docker 已启动（Windows: Docker Desktop；Linux: systemctl start docker）。")
@@ -272,7 +273,7 @@ def cmd_stop(args):
 
 
 def cmd_status(args):
-    print("== frigate_test_plugin 状态 ==")
+    print("== exam_record_frigate_plugin 状态 ==")
     r = run(["docker", "ps", "--filter", "name=frigate", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
     print("Frigate 容器:", (r.stdout or "").strip().replace("\n", " | ") or "未运行")
     try:
