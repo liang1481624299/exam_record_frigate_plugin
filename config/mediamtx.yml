@@ -6,6 +6,8 @@ pprof: no
 
 rtsp: yes
 rtspTransports: [tcp]
+readTimeout: 30s
+writeTimeout: 30s
 rtspAddress: :18554
 rtmp: no
 hls: no

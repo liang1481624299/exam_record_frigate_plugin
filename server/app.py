@@ -19,6 +19,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -35,6 +36,24 @@ IS_LINUX = sys.platform.startswith("linux")
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
+
+
+def ensure_docker_path():
+    """macOS 上 Docker Desktop 的 CLI 默认不在 PATH 里，补上其安装路径。"""
+    if IS_MAC:
+        extra = [
+            "/Applications/Docker.app/Contents/Resources/bin",
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+        ]
+        cur = os.environ.get("PATH", "")
+        parts = cur.split(os.pathsep) if cur else []
+        add = [p for p in extra if os.path.isdir(p) and p not in parts]
+        if add:
+            os.environ["PATH"] = os.pathsep.join(add + parts)
+
+
+ensure_docker_path()
 
 
 def find_tool(*names):
@@ -273,7 +292,7 @@ def build_capture_args(st):
         args += ["-video_size", f"{w}x{h}", "-framerate", str(fps)]
         args += ["-i", _device_expr(st["video_device"], audio_dev)]
     elif IS_MAC:
-        args += ["-f", "avfoundation", "-framerate", str(fps), "-video_size", f"{w}x{h}"]
+        args += ["-f", "avfoundation", "-framerate", str(fps), "-video_size", f"{w}x{h}", "-pix_fmt", "nv12"]
         dev = str(st["video_device"])
         args += ["-i", f"{dev}:{audio_dev}" if audio_dev else dev]
         has_audio = bool(audio_dev)
@@ -300,6 +319,12 @@ def build_capture_args(st):
     bufsize = str(br * 2) + "k"
     if use_vaapi:
         args += ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi",
+                 "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
+                 "-g", str(fps)]
+    elif IS_MAC:
+        # macOS 用 VideoToolbox 硬件编码，降低 CPU 占用，避免 Frigate 重启时采集被饿死
+        args += ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1",
+                 "-profile:v", "high",
                  "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
                  "-g", str(fps)]
     else:
@@ -360,15 +385,59 @@ class Frigate:
         self.user = cfg.get("username", "admin")
         self.pwd = cfg.get("password", "")
         self.ctx = ssl._create_unverified_context()
+        # macOS 自带 Python 3.9 链接 LibreSSL 2.8，不支持 TLS 1.3；
+        # Frigate 8971 只启用 TLS 1.3，此时改用系统 curl 发请求。
+        self.use_curl = (not getattr(ssl, "HAS_TLSv1_3", True)) and bool(shutil.which("curl"))
         self.cookie = None
         self.lock = threading.Lock()
 
+    def _curl(self, method, path, body=None, timeout=30):
+        """用系统 curl 调用 Frigate API（返回 status, headers(list), bytes）。"""
+        td = tempfile.mkdtemp(prefix="fgexam_")
+        hp, bp = os.path.join(td, "h"), os.path.join(td, "b")
+        cmd = ["curl", "-sk", "--max-time", str(timeout), "-X", method,
+               "-D", hp, "-o", bp, self.base + path]
+        if body is not None:
+            cmd += ["-H", "Content-Type: application/json", "-d",
+                    json.dumps(body) if not isinstance(body, (str, bytes)) else body]
+        if self.cookie:
+            cmd += ["-b", self.cookie]
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=timeout + 5)
+            status, hdrs = 0, []
+            try:
+                raw = open(hp, "rb").read().decode("latin-1", "replace")
+                for line in raw.splitlines():
+                    if line.startswith("HTTP/"):
+                        try:
+                            status = int(line.split()[1])
+                        except Exception:
+                            pass
+                    elif ":" in line:
+                        hdrs.append(line)
+            except OSError:
+                pass
+            content = b""
+            if os.path.exists(bp):
+                content = open(bp, "rb").read()
+            return status, hdrs, content
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
     def login(self):
-        data = json.dumps({"user": self.user, "password": self.pwd}).encode()
-        req = urllib.request.Request(self.base + "/api/login", data=data,
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, context=self.ctx, timeout=15) as r:
-            sc = r.headers.get_all("Set-Cookie") or []
+        if self.use_curl:
+            status, hdrs, _ = self._curl("POST", "/api/login",
+                                         {"user": self.user, "password": self.pwd}, timeout=15)
+            sc = [h.split(":", 1)[1].strip() for h in hdrs
+                  if h.lower().startswith("set-cookie:")]
+            if status >= 400:
+                raise RuntimeError(f"Frigate 登录失败 HTTP {status}")
+        else:
+            data = json.dumps({"user": self.user, "password": self.pwd}).encode()
+            req = urllib.request.Request(self.base + "/api/login", data=data,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, context=self.ctx, timeout=15) as r:
+                sc = r.headers.get_all("Set-Cookie") or []
         if not sc:
             raise RuntimeError("登录无 Cookie 返回")
         self.cookie = sc[0].split(";")[0]
@@ -378,6 +447,12 @@ class Frigate:
         with self.lock:
             if not self.cookie:
                 self.login()
+            if self.use_curl:
+                status, _, content = self._curl(method, path, body, timeout=timeout)
+                if status == 401 and retry:
+                    self.cookie = None
+                    return self.call(method, path, body, timeout, retry=False, raw=raw)
+                return status, (content if raw else content.decode("utf-8", "replace"))
             data = json.dumps(body).encode() if body is not None else None
             req = urllib.request.Request(self.base + path, data=data, method=method)
             if data is not None:
@@ -549,8 +624,19 @@ def list_avfoundation():
             continue
         idx, nm = m.group(1), m.group(2)
         if section == "video":
+            # 过滤 macOS 自带的“屏幕捕获”伪设备，避免考场选错
+            if nm.startswith("Capture screen"):
+                continue
             if not any(c["id"] == idx for c in cams):
-                cams.append({"id": idx, "name": nm, "label": f"{nm} ({idx})", "formats": default_fmts})
+                if "FaceTime" in nm or "Built-in" in nm:
+                    # 内置 FaceTime 摄像头最高 720p，1080p 只会启动失败
+                    fmts = [
+                        {"codec": "nv12", "width": 1280, "height": 720, "fps": 30},
+                        {"codec": "nv12", "width": 640, "height": 480, "fps": 30},
+                    ]
+                else:
+                    fmts = default_fmts
+                cams.append({"id": idx, "name": nm, "label": f"{nm} ({idx})", "formats": fmts})
         else:
             if idx not in auds:
                 auds.append(idx)
@@ -775,7 +861,7 @@ def session_exam_mode(s=None):
     return s.get("phase") in ("preparing", "recording", "exporting")
 
 
-def _wait_camera_ready(timeout=45):
+def _wait_camera_ready(timeout=120):
     """等 Frigate 重启后重新出画面（camera_fps >= 1 连续两次）"""
     fr = frigate()
     deadline = time.time() + timeout
@@ -822,7 +908,7 @@ def start_exam():
         if not ok:
             save_session(dict(_IDLE_SESSION))
             return {"ok": False, "error": msg}
-        if not _wait_camera_ready(45):
+        if not _wait_camera_ready(120):
             save_session(dict(_IDLE_SESSION))
             try:
                 sync_frigate_config(load_settings(), restart=True)

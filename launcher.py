@@ -32,6 +32,24 @@ PORT = 8899
 URL = f"http://127.0.0.1:{PORT}"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
+
+def ensure_docker_path():
+    """macOS 上 Docker Desktop 的 CLI 默认不在 PATH 里，补上其安装路径。"""
+    if IS_MAC:
+        extra = [
+            "/Applications/Docker.app/Contents/Resources/bin",
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+        ]
+        cur = os.environ.get("PATH", "")
+        parts = cur.split(os.pathsep) if cur else []
+        add = [p for p in extra if os.path.isdir(p) and p not in parts]
+        if add:
+            os.environ["PATH"] = os.pathsep.join(add + parts)
+
+
+ensure_docker_path()
+
 # 本机已有镜像的优先顺序（国内源）
 IMAGE_CANDIDATES = [
     "docker.cnb.cool/frigate-cn/frigate:stable",
