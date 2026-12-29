@@ -303,6 +303,8 @@ def main(argv):
         return cmd_start(args)
     if cmd == "status":
         return cmd_status(args)
+    if cmd in ("doctor", "preflight", "check"):
+        return subprocess.call([sys.executable, str(ROOT / "preflight.py")])
     print(__doc__)
     return 2
 

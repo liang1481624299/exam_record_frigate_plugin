@@ -881,10 +881,8 @@ cameras:
         - person
     zones:
       exam_zone:
-        # 默认整幅画面；考前在 Frigate 界面按考场实际位置画框调整
-        coordinates: "0,0,1,0,1,1,0,1"
-        objects:
-          - person
+        # 默认整幅画面；考前在 Frigate 界面按考场实际位置画框调整，重写配置时会自动保留已画的框
+{exam_zone_block}
     record:
       enabled: true
       alerts:
@@ -901,6 +899,42 @@ version: 0.18-0
 """
 
 
+DEFAULT_EXAM_ZONE_BLOCK = """        coordinates: "0,0,1,0,1,1,0,1"
+        objects:
+          - person"""
+
+
+def load_existing_exam_zone_block():
+    """从现有 config.yaml 读取 exam_zone 的 coordinates/objects，重写配置时保留考场已画的框。"""
+    if not CONFIG_YAML.exists():
+        return None
+    try:
+        lines = CONFIG_YAML.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return None
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\s+)exam_zone:\s*$", ln)
+        if not m:
+            continue
+        base = len(m.group(1))
+        block = []
+        for nxt in lines[i + 1:]:
+            raw = nxt.rstrip("\r")
+            if not raw.strip():
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent <= base:
+                break
+            if raw.strip().startswith("#"):
+                continue
+            rel = max(0, indent - (base + 2))
+            block.append(" " * (8 + rel) + raw.strip())
+        if any("coordinates:" in b for b in block):
+            return "\n".join(block)
+        return None
+    return None
+
+
 def render_config(st, exam=None):
     # 检测分辨率最高 960 宽、3fps（省 CPU），录像仍保持摄像头原始分辨率与帧率
     w, h = int(st["width"]), int(st["height"])
@@ -911,8 +945,10 @@ def render_config(st, exam=None):
     if exam is None:
         exam = session_exam_mode()
     # 考试期间/结束时导出前：连续 3 天保留，保证整场每一秒都在；空闲时只保留人物事件前后 10 秒（3 天）
+    zone_block = load_existing_exam_zone_block() or DEFAULT_EXAM_ZONE_BLOCK
     return CONFIG_TEMPLATE.format(rtsp_port=RTSP_PORT, width=dw, height=dh,
-                                  continuous_days=3 if exam else 0)
+                                  continuous_days=3 if exam else 0,
+                                  exam_zone_block=zone_block)
 
 
 def sync_frigate_config(st, restart=True):

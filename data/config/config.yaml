@@ -66,7 +66,7 @@ cameras:
         - person
     zones:
       exam_zone:
-        # 默认整幅画面；考前在 Frigate 界面按考场实际位置画框调整
+        # 默认整幅画面；考前在 Frigate 界面按考场实际位置画框调整，重写配置时会自动保留已画的框
         coordinates: "0,0,1,0,1,1,0,1"
         objects:
           - person
