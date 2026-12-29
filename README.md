@@ -83,53 +83,56 @@ Frigate 容器（docker, 127.0.0.1:8971）── 人形检测(OpenVINO CPU) / ex
 
 ## 2. 一键使用（给使用者）
 
-**启动入口（按系统选，实际都执行同一个 `launcher.py`）**
+**启动入口（按系统选，实际都执行同一个 `bin/launcher.py`）**
 
 | 系统 | 启动 | 停止 | 或命令行 |
 |---|---|---|---|
-| Windows | 双击 `启动控制台.cmd` | `停止控制台.cmd` | `python launcher.py start` / `stop` |
-| Linux（ArchBook） | 运行 `./启动控制台.sh` | `./停止控制台.sh` | `python3 launcher.py start` / `stop` |
-| macOS | 双击 `启动控制台.command` | `停止控制台.command` | `python3 launcher.py start` / `stop` |
+| Windows | 双击 `启动控制台.cmd` | `停止控制台.cmd` | `python bin\launcher.py start` / `stop` |
+| Linux（ArchBook） | 运行 `./启动控制台.sh` | `./停止控制台.sh` | `python3 bin/launcher.py start` / `stop` |
+| macOS | 双击 `启动控制台.command` | `停止控制台.command` | `python3 bin/launcher.py start` / `stop` |
 
-`launcher.py` 做的事：
+`bin/launcher.py` 做的事：
    - 检查 Docker 可用、自动从本机已有镜像里选 Frigate 镜像（`FRIGATE_IMAGE` 可覆盖），`docker compose up -d` 起 Frigate 容器
-   - 启动控制台服务（Windows 用 `tools\python\pythonw.exe`，Linux/macOS 用系统 `python3`）
+   - 启动控制台服务（Windows 用 `bin\tools\python\pythonw.exe`，Linux/macOS 用系统 `python3`）
    - 等 `http://127.0.0.1:8899` 就绪后自动打开浏览器
-   - 其他子命令：`launcher.py status` 看摘要、`launcher.py restart` 重启；加 `--capture` 可在启动时直接开始采集
+   - 其他子命令：`bin/launcher.py status` 看摘要、`bin/launcher.py restart` 重启；加 `--capture` 可在启动时直接开始采集
    - 环境变量 `FRIGATE_NO_BROWSER=1` 可不自动开浏览器
 
 1. 启动后：
 2. 界面操作（对应 2026-12-29 新版前端）：
-   - 顶部大卡片只有两个主按钮：**`▶ 开始考试`** 和 **`■ 停止考试`**；状态行显示 未开始 / 准备中 / 考试进行中（开始时间·已录时长·第几位考生在台上）/ 已停止保存中 / 上一场总结。
+   - 顶部主按钮为 **`▶ 开始考试`**、**`■ 停止考试`**，下方手动录制按钮为 **`● 开始录制`**、**`■ 停止录制`**；顶部状态行显示 未开始 / 准备中 / 考试进行中（开始时间·已录时长·第几位考生在台上）/ 已停止保存中 / 上一场总结，以及监听的 Frigate 录像状态（正在录制 / 已停止）。
    - **考生段**：考试中自动列出每位考生（第 1 位、第 2 位…）的上下台时间与时长，当前正在台上的标「进行中」；无需任何手动操作。
+   - **手动录制**：考试进行中点击「开始录制」截取当前 Frigate 录像的一段，点击「停止录制」后自动导出到 `导出目录/manual/`。
    - **摄像头与导出**：摄像头下拉（自动枚举，插拔自动刷新）+ 重新识别；导出文件夹路径保存 / 打开导出文件夹。
    - **拍摄设置**（折叠）：分辨率 / 帧率 / 码率滑块（2–30 Mbps）/ 录音开关 / 麦克风 → `应用拍摄设置`；考试进行中这些会被锁定，避免考试中重启采集。
-   - **已保存的录像**：显示导出文件夹里的文件列表（整场考试导出成功后会自动出现）。
+   - **已保存的录像**：显示导出文件夹里的文件列表（整场考试导出手动片段会自动出现）。
    - 顶部状态胶囊：Frigate / 采集 / 存储（剩余空间）；实时画面每 1.2 秒从 Frigate 取 `latest.jpg` 快照。
-3. 停止：运行对应系统的「停止控制台」脚本（只停采集与控制台，Frigate 容器保留；要停容器：在项目目录执行 `docker compose down`）
+3. 停止：运行对应系统的「停止控制台」脚本（只停采集与控制台，Frigate 容器保留；要停容器：`python bin/launcher.py stop --all`）
 
 ## 3. 目录结构
 
 ```
-frigate_test_plugin/                 （Windows: D:\frigate_test_plugin；ArchBook: ~/桌面/frigate_test_plugin）
-├─ launcher.py                 跨平台启动主程序（start/stop/status/restart，Windows/Linux/macOS 共用）
-├─ docker-compose.yml          Frigate 容器（镜像取 ${FRIGATE_IMAGE:-默认镜像}；相对路径 ./config、./media；host.docker.internal:host-gateway）
-├─ 启动控制台.cmd / 停止控制台.cmd        Windows 双击入口（call scripts\start.cmd / stop.cmd）
-├─ 启动控制台.sh / 停止控制台.sh           Linux 入口
-├─ 启动控制台.command / 停止控制台.command macOS 双击入口
-├─ app/index.html              自制前端（单文件，Apple HIG 风格）
-├─ server/app.py               自制后端（纯 Python 标准库：按平台枚举摄像头/音频、管采集、调 Frigate API、代理截图、导出搬运）
-├─ config/config.yaml          Frigate 配置（由后端按分辨率自动重写，改完 docker cp 进容器并重启）
-├─ config/mediamtx.yml         mediamtx 配置（只开 RTSP :18554）
-├─ media/                      Frigate /media/frigate（recordings/ clips/ exports/）
-├─ exports/                    默认导出目录（界面可改）
-├─ data/                       settings.json（当前参数）、日志、pid 文件
-├─ scripts/start.cmd|stop.cmd|start.sh|stop.sh
-├─ tools/                      ffmpeg/ffprobe/mediamtx（各平台同名文件：Windows 为 .exe，Linux 无后缀）、Windows 便携 python\
-└─ docs/操作步骤与命令记录.md   所有操作步骤、命令、踩坑与修复记录
+exam_record_frigate_plugin/                 （Windows: D:\exam_record_frigate_plugin）
+├─ 启动控制台.cmd / 停止控制台.cmd          Windows 双击入口
+├─ 启动控制台.sh / 停止控制台.sh             Linux 入口
+├─ 启动控制台.command / 停止控制台.command   macOS 双击入口
+├─ frontend/                   自制前端（index.html / review.html，单文件，Apple HIG 风格）
+├─ bin/                        后端、配置、工具与运行期数据统一放这里
+│  ├─ launcher.py              跨平台启动主程序（start/stop/status/restart，Windows/Linux/macOS 共用）
+│  ├─ server/app.py            自制后端（纯 Python 标准库：按平台枚举摄像头/音频、管采集、调 Frigate API、代理截图、导出搬运）
+│  ├─ docker-compose.yml       Frigate 容器（镜像取 ${FRIGATE_IMAGE:-默认镜像}；相对路径 ./config、./media；host.docker.internal:host-gateway）
+│  ├─ config/config.yaml       Frigate 配置（由后端按分辨率自动重写，改完 docker cp 进容器并重启）
+│  ├─ config/mediamtx.yml      mediamtx 配置（只开 RTSP :18554）
+│  ├─ media/                   Frigate /media/frigate（recordings/ clips/ exports/）
+│  ├─ exports/                 默认导出目录（界面可改；手动片段在 exports/manual/）
+│  ├─ data/                    settings.json（当前参数）、日志、pid 文件、考务与批次状态
+│  ├─ tools/                   ffmpeg/ffprobe/mediamtx（各平台同名文件：Windows 为 .exe，Linux 无后缀）、Windows 便携 python\
+│  ├─ docs/操作步骤与命令记录.md   所有操作步骤、命令、踩坑与修复记录
+│  └─ skills/                  多设备通用 SKILL.md
+└─ README.md
 ```
 
-**跨平台差异（已写进 `server/app.py`）**
+**跨平台差异（已写进 `bin/server/app.py`）**
 
 | 项 | Windows | Linux | macOS |
 |---|---|---|---|

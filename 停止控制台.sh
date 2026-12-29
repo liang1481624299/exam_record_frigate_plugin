@@ -1,2 +1,3 @@
 #!/usr/bin/env bash
-exec "$(dirname "$0")/scripts/stop.sh" "$@"
+cd "$(dirname "$0")" || exit 1
+exec python3 bin/launcher.py stop "$@"
