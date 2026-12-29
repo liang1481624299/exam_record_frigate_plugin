@@ -1913,6 +1913,61 @@ def review_save(body):
 
 
 # ---------------------------------------------------------------- overview
+_rec_state_cache = {"ts": 0.0, "data": None}
+
+
+def frigate_recording_state(fr_ok=False, camera_fps=None):
+    """Frigate 实际录像状态：跟踪 Frigate 最近录像片段 + 画面帧率，而不是只看本系统按钮状态。
+    state: recording（正在录制）/ stopped（已停止）/ unknown（Frigate 离线或查询失败）"""
+    now = time.time()
+    cached = _rec_state_cache["data"]
+    if cached is not None and now - _rec_state_cache["ts"] < 1.5:
+        return dict(cached)
+    res = {"state": "unknown", "active": False, "frigate_active": False,
+           "last_segment_end": None, "last_segment_age": None, "checked_at": now}
+    sess = load_session()
+    phase = sess.get("phase") or "idle"
+    if not fr_ok:
+        res["state"] = "unknown"
+    else:
+        try:
+            fr = frigate()
+            c, body = fr.call("GET", f"/api/{CAMERA}/recordings?after={int(now - 90)}&before={int(now + 5)}",
+                              timeout=6)
+            if c == 200:
+                segs = json.loads(body or "[]")
+                ends = []
+                for x in segs:
+                    try:
+                        ends.append(float(x.get("end_time") or x.get("start_time") or 0))
+                    except Exception:
+                        pass
+                last = max(ends) if ends else None
+                age = max(0.0, round(now - last, 1)) if last else None
+                res["last_segment_end"] = last
+                res["last_segment_age"] = age
+                fps_ok = camera_fps is not None and camera_fps > 0
+                frigate_active = bool(fps_ok and last and (now - last) <= 18)
+                res["frigate_active"] = frigate_active
+                if phase in ("preparing", "recording", "exporting"):
+                    # 考试模式下 Frigate 应连续录像；刚开考的前 20 秒等第一段录像落盘，避免误报已停止
+                    just_started = phase == "recording" and sess.get("start_at") and (now - float(sess["start_at"])) <= 20
+                    active = bool(frigate_active or (just_started and fps_ok))
+                    res["active"] = active
+                    res["state"] = "recording" if active else "stopped"
+                else:
+                    res["active"] = False
+                    res["state"] = "stopped"
+            else:
+                res["state"] = "unknown"
+        except Exception as e:
+            res["error"] = str(e)[:120]
+            res["state"] = "unknown"
+    _rec_state_cache["ts"] = now
+    _rec_state_cache["data"] = res
+    return dict(res)
+
+
 def overview():
     s = load_settings()
     info = {
@@ -1925,7 +1980,9 @@ def overview():
         "export_dir": s.get("export_dir"),
         "exam": {},
         "manual": {},
+        "recording": {"state": "unknown", "active": False},
     }
+    cam_fps = None
     try:
         if CAPTURE_PID.exists():
             pid = int(CAPTURE_PID.read_text().strip())
@@ -1955,6 +2012,7 @@ def overview():
                     "detection_enabled": cam.get("detection_enabled"),
                     "pid": cam.get("pid"),
                 }
+                cam_fps = cam.get("camera_fps")
             c3, eb = fr.call("GET", "/api/exports", timeout=8)
             if c3 == 200:
                 try:
@@ -1990,6 +2048,10 @@ def overview():
         info["manual"] = manual_record_status()
     except Exception as e:
         info["manual"] = {"state": "idle", "error": str(e)}
+    try:
+        info["recording"] = frigate_recording_state(info["frigate"].get("ok"), cam_fps)
+    except Exception as e:
+        info["recording"] = {"state": "unknown", "active": False, "error": str(e)}
     return info
 
 
