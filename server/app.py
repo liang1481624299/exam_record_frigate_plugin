@@ -39,9 +39,10 @@ TOOLS = ROOT / "tools"
 
 
 def ensure_docker_path():
-    """macOS 上 Docker Desktop 的 CLI 默认不在 PATH 里，补上其安装路径。"""
+    """macOS 上 Docker Desktop / Kiri 的 CLI 默认不在 PATH 里，补上其安装路径。"""
     if IS_MAC:
         extra = [
+            os.path.expanduser("~/.kiri/bin"),
             "/Applications/Docker.app/Contents/Resources/bin",
             "/usr/local/bin",
             "/opt/homebrew/bin",

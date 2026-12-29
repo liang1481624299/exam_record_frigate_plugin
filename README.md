@@ -52,6 +52,7 @@
 - ✅ **多设备通用 SKILL.md 已写**：`skills/frigate-exam-recorder/SKILL.md`（同时装到 ArchBook 用户技能目录 `/home/shiroko/Doubao/skills/frigate-exam-recorder/SKILL.md`），含系统自检、三平台摄像头枚举与接入、启动、考试、批量导出、校对、API 速查与故障排查。
 - ✅ **Windows 同步 + 冒烟实测**：ROG `D:\frigate_test_plugin` 已放入完整工程（源码 + README/docs/skills + `tools/` 的 ffmpeg.exe/ffprobe.exe/mediamtx.exe/便携 python）。实测：便携 Python 直接起 `server/app.py`，`/`、`/api/overview`、`/api/cameras` 均 200，枚举到 `USB2.0 FHD UVC WebCam`（1920×1080@30 MJPEG）+ 3 个麦克风；ffmpeg dshow 实测采集 1080p30 + 麦克风 3 秒 → h264 1920×1080 ~29.6fps 11.5Mbps + aac 128k。**缺 Docker Desktop**：装好 Docker 并拉 Frigate 镜像后即可 `启动控制台.cmd` 跑完整链路。
 - ✅ **macOS 实机已验证（MacBook Air / macOS 14.8.9 / Docker Desktop 4.103.0，2026-12-29）**：自带 Python 3.9 + LibreSSL 不支持 TLS 1.3 时自动改用系统 `curl` 调 Frigate 8971；内置 FaceTime 摄像头自动过滤“屏幕捕获”伪设备并只给 1280×720 / 640×480 档；AVFoundation 采集加 `-pix_fmt nv12` 并改用 VideoToolbox 硬件编码降低 CPU；mediamtx 读写超时放宽到 30 秒。实测完整两按钮链路：开始考试（约 71 秒画面就绪）→ 录 30 秒 → 停止考试 → 自动导出 `整场考试_20261229-204301_exam_...mp4`（31.02 秒、h264 1280×720 + aac 48k 立体声、28.4MB），导出后自动恢复空闲配置。
+- ✅ **macOS ARM64（Apple Silicon）实机已验证（MacBook Air / macOS 27.2.1 / Kiri，2026-12-29）**：`launcher.py` 与 `server/app.py` 的 `ensure_docker_path()` 增加 `~/.kiri/bin`（Kiri 的 Docker CLI）；`tools/` 换为 arm64 的 ffmpeg 7.1 / ffprobe 6.0 / mediamtx 1.23.0；Frigate 使用 `docker.cnb.cool/frigate-cn/frigate:stable`（arm64，0.18.4），导入 Kiri 后 OpenVINO 检测、VideoToolbox 硬编、TLS 1.3 curl fallback 均正常。实测：开始考试约 18 秒就绪 → 录 26 秒 → 停止后约 25 秒导出 `整场考试_20261229-215717_exam_...mp4`（h264 1280×720、27.93 秒、18.7MB），导出后自动恢复空闲并重新在线。
 - **待做**：Windows 装 Docker 后端到端实测。
 
 ---
@@ -169,7 +170,7 @@ frigate_test_plugin/                 （Windows: D:\frigate_test_plugin；ArchBo
 
 1. **分辨率上限受硬件限制**：内置 Integrated Camera 仅 yuyv422 1280×720@30（USB2 下无 MJPEG 档，带宽受限），已是它跑满的状态；外接 `DEMO1` 虽然枚举到 1920×1080@30 MJPEG，但 ffmpeg dshow 打开时报 `Could not RenderStream to connect pins`（设备偶发从设备列表消失），**目前无法采集**，需要换摄像头或查它的驱动/是否被其它程序占用。换可用的 1080p 摄像头后，界面里会自动出现 1920×1080@30 选项并按其上码率。
 2. **硬件编码**：Windows 的 WSL2 里没有 `/dev/dri`，采集只能用 libx264 veryfast；ArchBook（Linux）有 Intel VAAPI，采集自动走 `h264_vaapi` 硬编（CPU 从 ~1.7 核降到 ~0.4 核）。Frigate 容器内检测仍为 CPU（openvino）。
-3. **支持系统**：Windows（DirectShow，冒烟实测，待 Docker 端到端）、Linux（V4L2 + VAAPI/alsa/pulse，已在 ArchBook 实测）、macOS（AVFoundation + VideoToolbox，已在 MacBook Air 实机端到端验证）。
+3. **支持系统**：Windows（DirectShow，冒烟实测，待 Docker 端到端）、Linux（V4L2 + VAAPI/alsa/pulse，已在 ArchBook 实测）、macOS（AVFoundation + VideoToolbox，已在 Intel MacBook Air 与 Apple Silicon MacBook Air（macOS 27 + Kiri）实机端到端验证）。
 4. 已完成（第 2/3 步）：按考序表命名的**批量导出**（整场/整天、ZIP、断点续跑、`manifest.csv`、`source=frigate/manual`）、**手动录制素材兼容**与人工校对页、多设备通用 SKILL.md（`skills/frigate-exam-recorder/SKILL.md`）。
    - 仍未做：多摄像头**同时**接入（当前是“枚举多选一”，切换即重启采集）
 5. `config/config.yaml` 里 `exam_zone` 目前是整幅画面，考前记得在 Frigate 界面画框。注意：控制台在“检测分辨率变化”时会重写 config.yaml，zone 会被重置为整幅，改分辨率后需重画（后续可改成保留 zone）。
