@@ -105,6 +105,7 @@ ROSTER_FILE = DATA_DIR / "roster.json"
 HISTORY_FILE = DATA_DIR / "sessions_history.json"
 BATCH_FILE = DATA_DIR / "batch.json"
 MANUAL_FILE = DATA_DIR / "manual_assets.json"
+MANUAL_REC_FILE = DATA_DIR / "manual_record.json"
 MANIFEST_RECORDS = DATA_DIR / "manifest_records.json"
 CAPTURE_LOG = DATA_DIR / "capture.log"
 MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
@@ -901,6 +902,8 @@ def start_exam():
         sess = dict(_IDLE_SESSION)
         sess.update({"active": True, "phase": "preparing"})
         save_session(sess)
+        if load_manual_record().get("state") != "recording":
+            save_manual_record(dict(_IDLE_MANUAL))
         ok, msg = start_capture(st)
         if not ok:
             save_session(dict(_IDLE_SESSION))
@@ -933,6 +936,9 @@ def stop_exam():
         if now <= start:
             now = start + 1
         name = "整场考试_" + datetime.fromtimestamp(start).strftime("%Y%m%d-%H%M%S")
+        # 考试结束时如果还开着手动录制，自动按同一结束时间封口，避免漏掉手动片段
+        if load_manual_record().get("state") == "recording":
+            _finalize_manual_locked(now)
         s.update({"active": False, "phase": "exporting", "end_at": now,
                   "export_name": name, "export_status": "pending", "export_error": None})
         save_session(s)
@@ -943,6 +949,160 @@ def stop_exam():
         # 导出放到后台：先等 12 秒让最后一段 10 秒录像写完落盘，否则会缺结尾几秒
         threading.Thread(target=_run_exam_export, args=(name, start, now), daemon=True).start()
         return {"ok": True, "session": s}
+
+
+# ---------------------------------------------------------------- 手动录制（考试期间截取当前录像片段）
+_IDLE_MANUAL = {
+    "state": "idle", "start_at": None, "stop_at": None, "name": None,
+    "file": None, "dir": None, "duration_sec": None, "size_mb": None,
+    "error": None, "updated": None,
+}
+
+
+def load_manual_record():
+    s = dict(_IDLE_MANUAL)
+    if MANUAL_REC_FILE.exists():
+        try:
+            cur = json.loads(MANUAL_REC_FILE.read_text(encoding="utf-8"))
+            s.update(cur)
+        except Exception:
+            pass
+    return s
+
+
+def save_manual_record(s):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    MANUAL_REC_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def manual_record_status():
+    s = load_manual_record()
+    st = load_settings()
+    base = Path(st.get("export_dir") or EXPORTS_DIR)
+    s["export_dir"] = str(base)
+    s["dir"] = str(base / "manual")
+    return s
+
+
+def start_manual_record():
+    """考试录制中开始截取一段手动片段（不重启采集，只记开始时间）"""
+    with _lock:
+        sess = load_session()
+        if sess.get("phase") != "recording":
+            return {"ok": False, "error": "请先开始考试，再手动录制"}
+        cur = load_manual_record()
+        if cur.get("state") == "recording":
+            return {"ok": False, "error": "手动录制已在进行中"}
+        if cur.get("state") == "exporting":
+            return {"ok": False, "error": "上一个手动片段还在保存，请稍候"}
+        now = int(time.time())
+        name = "手动录制_" + datetime.fromtimestamp(now).strftime("%Y%m%d-%H%M%S")
+        rec = dict(_IDLE_MANUAL)
+        rec.update({"state": "recording", "start_at": now, "name": name, "updated": now})
+        save_manual_record(rec)
+        return {"ok": True, "manual": manual_record_status()}
+
+
+def stop_manual_record():
+    """停止手动录制：把起止时间交给 Frigate 从正在录的整场里截出一段，复制到 exports/manual/"""
+    with _lock:
+        cur = load_manual_record()
+        if cur.get("state") != "recording":
+            return {"ok": False, "error": "当前没有进行中的手动录制"}
+        _finalize_manual_locked()
+        return {"ok": True, "manual": manual_record_status()}
+
+
+def _finalize_manual_locked(now=None):
+    """锁内调用：把手动录制状态切为 exporting 并提交后台导出线程"""
+    rec = load_manual_record()
+    start = int(rec.get("start_at") or 0)
+    if not start:
+        save_manual_record(dict(_IDLE_MANUAL))
+        return False
+    end = int(now or time.time())
+    if end <= start:
+        end = start + 1
+    name = rec.get("name") or ("手动录制_" + datetime.fromtimestamp(start).strftime("%Y%m%d-%H%M%S"))
+    st = load_settings()
+    dst_dir = Path(st.get("export_dir") or EXPORTS_DIR) / "manual"
+    internal = f"tmpmanual_{start}_{int(time.time() * 1000) % 100000}"
+    rec.update({"state": "exporting", "stop_at": end, "name": name,
+                "dir": str(dst_dir), "file": None, "duration_sec": None,
+                "size_mb": None, "error": None, "updated": time.time()})
+    save_manual_record(rec)
+    threading.Thread(
+        target=_run_manual_export,
+        args=(name, start, end, str(dst_dir), internal),
+        daemon=True,
+    ).start()
+    return True
+
+
+def _run_manual_export(name, start, end, dst_dir, internal):
+    """后台：等 10 秒尾段落盘 -> 用 Frigate 导出当前录像片段 -> 复制到 exports/manual/"""
+    try:
+        time.sleep(10)
+        fr = frigate()
+        code, resp = fr.call("POST", f"/api/export/{CAMERA}/start/{start}/end/{end}",
+                             {"source": "recordings", "name": internal}, timeout=60)
+        if code not in (200, 202):
+            raise RuntimeError(f"Frigate 返回 {code}: {(resp or '')[:200]}")
+        deadline = time.time() + 600
+        video_path = None
+        eid = None
+        while time.time() < deadline:
+            time.sleep(1.5)
+            c, body = fr.call("GET", "/api/exports", timeout=15)
+            if c != 200:
+                continue
+            try:
+                items = json.loads(body or "[]")
+            except Exception:
+                continue
+            match = [x for x in items if x.get("name") == internal]
+            if match and not match[-1].get("in_progress"):
+                video_path = match[-1].get("video_path")
+                eid = match[-1].get("id")
+                break
+        if not video_path:
+            raise RuntimeError("导出超时")
+        src = MEDIA_DIR / "exports" / Path(video_path).name
+        if not src.exists():
+            src = Path(video_path)
+        if not src.exists():
+            raise RuntimeError("Frigate 导出文件未找到")
+        out_dir = Path(dst_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dst = out_dir / f"{name}.mp4"
+        if dst.exists():
+            dst = out_dir / f"{name}_{start}.mp4"
+        shutil.copy2(src, dst)
+        if eid:
+            try:
+                fr.call("DELETE", f"/api/exports/{eid}", timeout=10)
+            except Exception:
+                pass
+        info = ffprobe_info(dst)
+        with _lock:
+            rec = load_manual_record()
+            if rec.get("name") == name:
+                rec.update({
+                    "state": "done",
+                    "file": str(dst),
+                    "dir": str(out_dir),
+                    "duration_sec": round(info.get("duration") or (end - start), 1),
+                    "size_mb": round(dst.stat().st_size / 1048576, 1),
+                    "error": None,
+                    "updated": time.time(),
+                })
+                save_manual_record(rec)
+    except Exception as e:
+        with _lock:
+            rec = load_manual_record()
+            if rec.get("name") == name:
+                rec.update({"state": "failed", "error": str(e)[:300], "updated": time.time()})
+                save_manual_record(rec)
 
 
 def _run_exam_export(name, start, end):
@@ -994,6 +1154,12 @@ def _finish_exam_export(name):
         except Exception:
             pass
         time.sleep(2)
+    # 如果考试结束的同时还有手动片段在导出，等它完成后再重启 Frigate，避免被重启打断
+    manual_deadline = time.time() + 180
+    while time.time() < manual_deadline:
+        if load_manual_record().get("state") != "exporting":
+            break
+        time.sleep(1)
     with _lock:
         s = load_session()
         if s.get("export_name") == name and s.get("phase") == "exporting":
@@ -1136,8 +1302,8 @@ def export_watcher():
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 for it in items:
                     eid = it.get("id")
-                    if str(it.get("name") or "").startswith("tmpbatch_"):
-                        continue  # 批量导出由 batch worker 自己按考号命名复制
+                    if str(it.get("name") or "").startswith(("tmpbatch_", "tmpmanual_")):
+                        continue  # 批量/手动导出由各自 worker 自己命名复制
                     if it.get("in_progress"):
                         continue
                     if eid in state["copied"]:
@@ -1758,6 +1924,7 @@ def overview():
         "disk": {},
         "export_dir": s.get("export_dir"),
         "exam": {},
+        "manual": {},
     }
     try:
         if CAPTURE_PID.exists():
@@ -1819,6 +1986,10 @@ def overview():
         info["exam"] = exam_status()
     except Exception as e:
         info["exam"] = {"phase": "idle", "error": str(e), "segments": []}
+    try:
+        info["manual"] = manual_record_status()
+    except Exception as e:
+        info["manual"] = {"state": "idle", "error": str(e)}
     return info
 
 
@@ -1894,6 +2065,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/exam/status":
                 self._json(exam_status())
                 return
+            if path == "/api/manual_record/status":
+                self._json(manual_record_status())
+                return
             if path == "/review":
                 f = APP_DIR / "review.html"
                 if f.exists():
@@ -1920,7 +2094,10 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return
             if path == "/api/manual":
-                self._json({"assets": load_manual(), "dir": load_settings().get("manual_dir", "")})
+                s = load_settings()
+                default_dir = str(Path(s.get("export_dir") or EXPORTS_DIR) / "manual")
+                self._json({"assets": load_manual(), "dir": s.get("manual_dir", ""),
+                            "default_dir": default_dir})
                 return
             if path == "/api/batch":
                 self._json({"batch": load_batch()})
@@ -1934,11 +2111,20 @@ class Handler(BaseHTTPRequestHandler):
                 dst = Path(s.get("export_dir") or EXPORTS_DIR)
                 files = []
                 if dst.exists():
-                    for f in sorted(dst.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                    for f in dst.iterdir():
                         if f.is_file():
-                            files.append({"name": f.name, "size_mb": round(f.stat().st_size / 1048576, 1),
-                                          "mtime": datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")})
-                self._json({"dir": str(dst), "files": files})
+                            files.append((f, f.name))
+                        elif f.is_dir() and f.name == "manual":
+                            for mf in f.iterdir():
+                                if mf.is_file() and mf.suffix.lower() in VIDEO_EXTS:
+                                    files.append((mf, "manual/" + mf.name))
+                files.sort(key=lambda x: x[0].stat().st_mtime, reverse=True)
+                out_files = []
+                for f, display in files:
+                    out_files.append({"name": display,
+                                      "size_mb": round(f.stat().st_size / 1048576, 1),
+                                      "mtime": datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")})
+                self._json({"dir": str(dst), "files": out_files})
                 return
             if path == "/favicon.ico":
                 self._send(204, b"", "image/x-icon")
@@ -1960,6 +2146,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/exam/stop":
                 self._json(stop_exam())
+                return
+            if path == "/api/manual_record/start":
+                self._json(start_manual_record())
+                return
+            if path == "/api/manual_record/stop":
+                self._json(stop_manual_record())
                 return
             if path == "/api/capture/start":
                 if session_exam_mode():
