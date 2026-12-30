@@ -244,7 +244,7 @@ def ensure_git_repo(cfg, log):
                                 str(PROJECT_ROOT)], env=env, timeout=900)
         return rc == 0
 
-    log("  当前目录是压缩包解压版（无 .git），正在关联源码仓库以支持自动更新…")
+    log("  当前目录是压缩包解压版（无 .git），首次启动需要克隆/关联最新源码（仅拉取最新版本，下方实时显示下载进度）…")
     _backup_code_files(log)
     # 初始化仓库（旧版 git 不支持 init -b main，失败后用 symbolic-ref 兜底）
     rc = run([g, "init", "-b", "main"], timeout=20, cwd=PROJECT_ROOT, env=env).returncode
@@ -262,7 +262,7 @@ def ensure_git_repo(cfg, log):
 
     fetched = False
     for name, url in candidates:
-        log(f"  正在从 {name} 获取源码（main 分支）…")
+        log(f"  正在从 {name} 克隆最新源码（main 分支，下载进度见下）…")
         # 临时把 origin 指向当前源，使 fetch 更新 refs/remotes/origin/main；成功后恢复官方地址
         run([g, "remote", "set-url", "origin", url], timeout=10, cwd=PROJECT_ROOT, env=env)
         rc = progress.run_live([g, "fetch", "--depth", "1", "--progress", "origin", "main"],

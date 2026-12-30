@@ -12,6 +12,17 @@ elif [ -x "$ROOT/bin/tools/git/git" ]; then
   export PATH="$ROOT/bin/tools/git:$PATH"
 fi
 
+# macOS 的 /usr/bin/python3 是 Xcode 命令行工具占位；未安装时先引导安装，避免反复弹出系统安装框
+if [ "$(uname -s)" = "Darwin" ]; then
+  if ! xcode-select -p >/dev/null 2>&1; then
+    echo "[提示] 首次运行需要 Xcode 命令行工具（自带 python3 与 git）。"
+    echo "       即将弹出系统安装窗口，请点击“安装”，完成后重新双击本脚本。"
+    xcode-select --install 2>/dev/null || true
+    if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
+    exit 1
+  fi
+fi
+
 # 选择可用的 Python 3.8+：便携版优先，其次系统 python3（macOS 上 /usr/bin/python3 是 Xcode 命令行工具占位）
 PY=""
 for CAND in "bin/tools/python/bin/python3" "bin/tools/python/python3" "python3"; do

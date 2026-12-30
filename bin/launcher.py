@@ -620,6 +620,9 @@ def main(argv):
     args = argv[2:]
     os.chdir(str(ROOT))
     fix_shell_line_endings()
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
     if cmd in ("start", "up"):
         return cmd_start(args)
     if cmd in ("stop", "down"):

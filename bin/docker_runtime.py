@@ -405,7 +405,9 @@ def manifest_archs(image, timeout=45):
 def diagnose():
     print("== 容器运行时诊断 ==")
     print("平台:", sys.platform, platform.machine())
-    print("docker CLI:", docker_exe())
+    _cli_path = shutil.which("docker")
+    print("docker CLI:", _cli_path if _cli_path
+          else "未安装（PATH 中未找到 docker，可由启动器自动安装/拉起）")
     print("DOCKER_HOST:", os.environ.get("DOCKER_HOST", "(未设置)"))
     print("DOCKER_CONTEXT:", os.environ.get("DOCKER_CONTEXT", "(未设置)"))
     print("已知 socket:", socket_candidates() or "(无)")
