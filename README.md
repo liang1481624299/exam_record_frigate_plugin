@@ -145,7 +145,8 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 ├─ 启动控制台.cmd / 停止控制台.cmd           Windows 双击入口
 ├─ 启动控制台.sh / 停止控制台.sh              Linux 入口
 ├─ 启动控制台.command / 停止控制台.command    macOS 双击入口
-└─ bin/                       运行必需程序、工具与内部目录（根目录只暴露启动脚本）
+├─ README.md                 项目说明（GitHub 首页展示）
+└─ bin/                       运行必需程序、工具与内部目录
    ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
    ├─ preflight.py            考场机离线预检（目录 / 工具 / Docker / 镜像 / 磁盘 / 设备 / exam_zone）
    ├─ update.py               自动更新与环境补齐（GitHub→Gitee / Docker / 镜像）
@@ -162,8 +163,7 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
    ├─ recordings/             原始录制（Frigate /media/frigate）
    ├─ docs/                   操作记录、部署、操作卡、验收清单、账号协议
    ├─ skills/                 多设备通用 SKILL
-   ├─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python（不进 git）
-   └─ README.md               本说明
+   └─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python（不进 git）
 ```
 
 ## 接口速查
@@ -194,19 +194,19 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [docs/信息员操作卡.md](docs/信息员操作卡.md) | 一页版考场操作卡（开考前 / 考试中 / 结束后 / 故障处理） |
-| [docs/考场部署与离线安装.md](docs/考场部署与离线安装.md) | 离线部署包、预检、考前检查与常见问题 |
-| [docs/稳定性验收清单.md](docs/稳定性验收清单.md) | 自动冒烟、60 分钟连续录制与异常场景验收 |
-| [docs/账号与考场信息下发协议.md](docs/账号与考场信息下发协议.md) | 预留账号功能的前后端接口与未来服务端协议 |
-| [docs/操作步骤与命令记录.md](docs/操作步骤与命令记录.md) | 全流程安装、踩坑与修复记录 |
-| [docs/自动更新与异常恢复.md](docs/自动更新与异常恢复.md) | 自动更新（GitHub→Gitee）、环境自补齐、考前自检、断点恢复、考试报告与人工校对说明 |
-| [skills/frigate-exam-recorder/SKILL.md](skills/frigate-exam-recorder/SKILL.md) | 多设备通用 SKILL（自检、摄像头、启动、导出、排查） |
+| [bin/docs/信息员操作卡.md](bin/docs/信息员操作卡.md) | 一页版考场操作卡（开考前 / 考试中 / 结束后 / 故障处理） |
+| [bin/docs/考场部署与离线安装.md](bin/docs/考场部署与离线安装.md) | 离线部署包、预检、考前检查与常见问题 |
+| [bin/docs/稳定性验收清单.md](bin/docs/稳定性验收清单.md) | 自动冒烟、60 分钟连续录制与异常场景验收 |
+| [bin/docs/账号与考场信息下发协议.md](bin/docs/账号与考场信息下发协议.md) | 预留账号功能的前后端接口与未来服务端协议 |
+| [bin/docs/操作步骤与命令记录.md](bin/docs/操作步骤与命令记录.md) | 全流程安装、踩坑与修复记录 |
+| [bin/docs/自动更新与异常恢复.md](bin/docs/自动更新与异常恢复.md) | 自动更新（GitHub→Gitee）、环境自补齐、考前自检、断点恢复、考试报告与人工校对说明 |
+| [bin/skills/frigate-exam-recorder/SKILL.md](bin/skills/frigate-exam-recorder/SKILL.md) | 多设备通用 SKILL（自检、摄像头、启动、导出、排查） |
 
 ## 已知限制与后续
 
 - **多摄像头同时接入未做**：当前支持多摄像头枚举后选一个，切换会重启采集；原始需求只要求可枚举选择。
 - **自动识别考生 = 画面内有人分段**：基于 Frigate `person + exam_zone` 自动分段，不包含人脸/身份识别；身份对号靠考序表与人工校对页。
-- **账号与考场信息下发为预留占位**：`ACCOUNT_FEATURE_ENABLED = False`，未接真实服务端；协议见 `docs/账号与考场信息下发协议.md`。
+- **账号与考场信息下发为预留占位**：`ACCOUNT_FEATURE_ENABLED = False`，未接真实服务端；协议见 `bin/docs/账号与考场信息下发协议.md`。
 - **硬件编码差异**：Linux 优先 VAAPI，macOS 用 VideoToolbox，Windows 在 WSL2 下用 libx264 veryfast。
 - **`exam_zone` 默认整幅画面**：考前需在 Frigate 界面按实际考场画框；画好后重写配置、改分辨率都会自动保留坐标，预检脚本会提示是否仍为默认值。
 - **`bin/tools/` 与 Frigate 镜像不随 git 分发**：离线机通过 `bin/make_offline_bundle.py --with-image` 生成部署包，目标机 `docker load` 后即可运行。
