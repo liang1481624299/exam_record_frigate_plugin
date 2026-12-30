@@ -15,24 +15,24 @@ function Invoke-Download {
     if ($curl) {
         & curl.exe -L --fail --retry 2 --connect-timeout 10 --progress-bar -o $OutFile $Url
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) { return $true }
-        Write-Host '[env] curl download failed, falling back to PowerShell...'
+        Write-Host '  ▲ curl 下载失败，回退 PowerShell 下载…'
     }
     try {
         $ProgressPreference = 'Continue'
         Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
         return (Test-Path -LiteralPath $OutFile)
     } catch {
-        Write-Host ('[env] download failed: ' + $_.Exception.Message)
+        Write-Host ('  ▲ 下载失败：' + $_.Exception.Message)
         return $false
     }
 }
 
 $Version = '2.56.1.2'
 $Sources = @(
-    @{ Name = 'domestic mirror TUNA'; Url = "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
-    @{ Name = 'domestic mirror NJU'; Url = "https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
-    @{ Name = 'domestic mirror BFSU'; Url = "https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
-    @{ Name = 'official GitHub'; Url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip" }
+    @{ Name = '清华 TUNA 镜像'; Url = "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
+    @{ Name = '南大 NJU 镜像'; Url = "https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
+    @{ Name = '北外 BFSU 镜像'; Url = "https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
+    @{ Name = 'GitHub 官方源'; Url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip" }
 )
 $ExpectedSha256 = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_git_' + [guid]::NewGuid().ToString('N'))
@@ -48,25 +48,25 @@ foreach ($Source in $Sources) {
             Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 8 | Out-Null
             $Reachable = $true
         } catch {
-            Write-Host ("[env] {0} unreachable, trying next source..." -f $Name)
+            Write-Host ("  · {0} 不可达，尝试下一个源…" -f $Name)
         }
         if (-not $Reachable) { continue }
-        Write-Host ("[env] Downloading portable Git (MinGit) from {0}..." -f $Name)
+        Write-Host ("  ◆ 正在从 {0} 下载便携 Git（MinGit）…" -f $Name)
         if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue }
         if (-not (Invoke-Download -Url $Url -OutFile $Zip -TimeoutSec 300)) { continue }
         if (Test-Path -LiteralPath $Zip) {
             $Len = (Get-Item -LiteralPath $Zip).Length
             $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-Host ("[env] MinGit downloaded: {0:N1} MB, sha256={1}" -f ($Len / 1MB), $Hash)
+            Write-Host ("  ✔ MinGit 下载完成：{0:N1} MB，SHA-256 {1}…" -f ($Len / 1MB), $Hash.Substring(0, 12))
             if ($Hash -eq $ExpectedSha256) { $Ok = $true; break }
-            Write-Host '[env] Checksum mismatch, trying next mirror...'
+            Write-Host '  ▲ 校验失败，尝试下一个源…'
         }
     } catch {
-        Write-Host ("[env] Download failed from {0}, trying next source..." -f $Name)
+        Write-Host ("  ▲ {0} 下载失败，尝试下一个源…" -f $Name)
     }
 }
 if (-not $Ok) {
-    Write-Host '[env] Cannot download portable Git. Check network or use the offline bundle.'
+    Write-Host '  ✖ 无法下载便携 Git，请检查网络或使用离线部署包。'
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
@@ -74,7 +74,7 @@ $Extract = Join-Path $Tmp 'git'
 try {
     Expand-Archive -LiteralPath $Zip -DestinationPath $Extract -Force
 } catch {
-    Write-Host ('[env] Extract failed: ' + $_.Exception.Message)
+    Write-Host ('  ✖ 解压失败：' + $_.Exception.Message)
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
@@ -87,7 +87,7 @@ if (Test-MinGit $Extract) {
     }
 }
 if (-not $Src) {
-    Write-Host '[env] Invalid MinGit package.'
+    Write-Host '  ✖ MinGit 压缩包结构异常。'
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
@@ -99,8 +99,8 @@ if (Test-Path -LiteralPath $Target) {
 Move-Item -LiteralPath $Src -Destination $Target
 Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 if (-not (Test-MinGit $Target)) {
-    Write-Host '[env] Portable Git setup failed.'
+    Write-Host '  ✖ 便携 Git 安装失败。'
     exit 1
 }
-Write-Host '[env] Portable Git ready.'
+Write-Host '  ✔ 便携 Git 已就绪。'
 exit 0

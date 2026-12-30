@@ -323,11 +323,23 @@ def _required_tools_bad():
     return bad
 
 
+def _tool_log(msg):
+    """把 tools_bootstrap 的原始标签日志映射成统一的终端状态行。"""
+    text = str(msg or "").strip()
+    for tag, fn in (("[工具] ", ui.info), ("[警告] ", ui.warn), ("[错误] ", ui.error),
+                    ("[完成] ", ui.ok)):
+        if text.startswith(tag):
+            fn(text[len(tag):])
+            return
+    if text:
+        ui.note(text)
+
+
 def ensure_required_tools():
     """启动硬门禁：必需工具未就绪时不允许继续启动。"""
     try:
         import tools_bootstrap
-        tools_bootstrap.ensure_all(log=ui.info, names=["ffmpeg", "ffprobe", "mediamtx"])
+        tools_bootstrap.ensure_all(log=_tool_log, names=["ffmpeg", "ffprobe", "mediamtx"])
     except Exception as e:  # noqa: BLE001
         ui.warn("必需工具检查异常：" + str(e)[:160])
     bad = _required_tools_bad()
@@ -522,7 +534,7 @@ def cmd_start(args):
         ui.step(1, 4, "跳过代码更新检查（EXAM_SKIP_UPDATE=1）")
         try:
             import tools_bootstrap
-            tools_bootstrap.ensure_all(log=ui.info, names=["git", "ffmpeg", "ffprobe", "mediamtx"])
+            tools_bootstrap.ensure_all(log=_tool_log, names=["git", "ffmpeg", "ffprobe", "mediamtx"])
         except Exception as e:  # noqa: BLE001
             ui.warn("工具检查异常：" + str(e)[:120])
 

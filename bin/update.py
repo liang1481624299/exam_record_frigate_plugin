@@ -59,6 +59,8 @@ except Exception:        # noqa: BLE001
         @staticmethod
         def info(m): print("      " + m)
         @staticmethod
+        def note(m): print("  " + m)
+        @staticmethod
         def keyval(k, v): print(f"      {k}: {v}")
 
 DEFAULT_CONFIG = {
@@ -501,16 +503,25 @@ def ensure_wsl_updated(log=print):
         log("[更新] 未检测到 wsl.exe，跳过 WSL 更新（将由 Docker Desktop 安装流程处理）")
         return {"ok": False, "message": "未检测到 WSL"}
 
+    last_text = [""]
+
     def _run_wsl(args, timeout=300):
         try:
-            r = subprocess.run([wsl] + args, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=timeout,
+            r = subprocess.run([wsl] + args, capture_output=True, timeout=timeout,
                                creationflags=CREATE_NO_WINDOW)
-            text = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
-            for line in text.splitlines():
-                line = line.strip()
-                if line:
-                    log("  " + line)
+            raw = (r.stdout or b"") + b"\n" + (r.stderr or b"")
+            # wsl.exe 在 Windows 上输出 UTF-16LE；按字节读取后判断编码，避免解码出 NUL 乱码
+            if raw.count(b"\x00") > max(4, len(raw) // 8):
+                text = raw.decode("utf-16-le", errors="replace")
+            else:
+                text = raw.decode("utf-8", errors="replace")
+            text = text.replace("\x00", "").strip()
+            last_text[0] = text
+            if r.returncode != 0:
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line:
+                        log("  " + line)
             return r.returncode
         except subprocess.TimeoutExpired:
             log("  wsl " + " ".join(args) + " 超时")
@@ -519,14 +530,16 @@ def ensure_wsl_updated(log=print):
             log("  wsl 执行失败：" + str(e)[:120])
             return 1
 
-    log("[更新] 更新 WSL（wsl --update），确保 Docker Desktop 可正常启动…")
+    log("[更新] 检查 WSL 更新（wsl --update），确保 Docker Desktop 可正常启动…")
     rc = _run_wsl(["--update"])
     if rc != 0:
         log(f"  wsl --update 返回 {rc}，尝试 --web-download…")
         rc = _run_wsl(["--update", "--web-download"])
     if rc == 0:
-        log("[更新] WSL 已更新")
-        return {"ok": True, "message": "WSL 已更新"}
+        low = last_text[0].lower()
+        msg = "WSL 已是最新版本" if ("already installed" in low or "最新版本" in last_text[0]) else "WSL 已更新"
+        log("[更新] " + msg)
+        return {"ok": True, "message": msg}
 
     # 非管理员终端可能没有权限更新 WSL：按需请求一次提权
     try:
@@ -749,13 +762,32 @@ def main(argv):
 
     def log(msg):
         line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
-        print(line, flush=True)
         try:
             DATA.mkdir(parents=True, exist_ok=True)
             with open(logf, "a", encoding="utf-8") as fp:
                 fp.write(line + "\n")
         except Exception:
             pass
+        # 终端不显示时间戳，按窗口宽度自动换行，避免一条日志折成好几行
+        text = str(msg or "").strip()
+        for raw in text.splitlines():
+            ln = raw.strip()
+            if not ln:
+                continue
+            if ln.startswith("[测速] "):
+                ui.pack("  [测速] ", ln[len("[测速] "):].split("  |  "), sep="  ·  ")
+            elif ln.startswith("[更新] "):
+                ui.info(ln[len("[更新] "):])
+            elif ln.startswith("[工具] "):
+                ui.info(ln[len("[工具] "):])
+            elif ln.startswith("[警告] "):
+                ui.warn(ln[len("[警告] "):])
+            elif ln.startswith("[错误] "):
+                ui.error(ln[len("[错误] "):])
+            elif ln.startswith("[完成] "):
+                ui.ok(ln[len("[完成] "):])
+            else:
+                ui.note(ln)
 
     if "--check" in flags:
         cfg = load_config()

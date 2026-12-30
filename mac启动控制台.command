@@ -75,7 +75,13 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 say_ok "Python 已就绪：$("$PY" --version 2>&1)"
-printf "%b\n" "${CYAN}────────────────────────────────────────────────────────${RESET}"
+if [ -t 1 ]; then _cols=$(tput cols 2>/dev/null || echo "${COLUMNS:-60}"); else _cols="${COLUMNS:-60}"; fi
+case "$_cols" in ''|*[!0-9]*) _cols=60;; esac
+[ "$_cols" -gt 96 ] && _cols=96
+[ "$_cols" -lt 32 ] && _cols=32
+_cols=$((_cols - 4)); _sep=''; _i=0
+while [ "$_i" -lt "$_cols" ]; do _sep="${_sep}─"; _i=$((_i + 1)); done
+printf "%b\n" "${CYAN}${_sep}${RESET}"
 
 # 容器运行时 / 系统包安装需要管理员授权时，由 launcher 内部通过系统授权框完成，不整体以 root 运行
 "$PY" bin/launcher.py start --capture "$@"

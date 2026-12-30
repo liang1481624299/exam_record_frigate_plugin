@@ -39,6 +39,11 @@ if IS_WIN and sys.stdout is not None and sys.stdout.isatty():
 _USE_COLOR = bool(sys.stdout is not None and sys.stdout.isatty() and _VT_OK
                   and os.environ.get("NO_COLOR") is None)
 
+try:
+    import ui as _ui
+except Exception:  # noqa: BLE001 - progress 可独立运行，ui 缺失时退回本地实现
+    _ui = None
+
 
 def _c(text, code):
     if not _USE_COLOR:
@@ -82,14 +87,61 @@ def human_eta(sec):
 
 
 def _term_width():
+    if _ui is not None:
+        try:
+            return _ui.terminal_width()
+        except Exception:
+            pass
     try:
-        return max(40, shutil.get_terminal_size((80, 24)).columns)
+        return max(24, shutil.get_terminal_size((80, 24)).columns)
     except Exception:
         return 80
 
 
+def _dwidth(text):
+    if _ui is not None:
+        try:
+            return _ui.display_width(text)
+        except Exception:
+            pass
+    return len(text or "")
+
+
+def _dtruncate(text, width):
+    if _ui is not None:
+        try:
+            return _ui.truncate(text, width)
+        except Exception:
+            pass
+    text = str(text or "")
+    return text if len(text) <= width else text[:max(0, width - 1)] + "…"
+
+
+def _say_info(msg):
+    if _ui is not None:
+        _ui.info(msg)
+    else:
+        print("  " + msg)
+
+
+def _say_ok(msg):
+    if _ui is not None:
+        _ui.ok(msg)
+    else:
+        print("  [OK] " + msg)
+
+
+def _say_warn(msg):
+    if _ui is not None:
+        _ui.warn(msg)
+    else:
+        print("  [!] " + msg)
+
+
 class ProgressBar:
-    """彩色进度条；非 TTY（日志重定向）时每 10% 打印一行。"""
+    """彩色进度条；实时读取窗口宽度，窄窗口自动压缩进度条/字段，绝不折行。
+    非 TTY（日志重定向）时每 10% 打印一行。
+    """
 
     def __init__(self, total=0, label="", width=24, stream=None):
         self.total = int(total or 0)
@@ -102,6 +154,12 @@ class ProgressBar:
         self.is_tty = bool(getattr(self.stream, "isatty", lambda: False)())
         self.unicode = _terminal_unicode()
 
+    def _bar(self, width, pct):
+        filled = min(width, max(0, int(width * pct / 100.0)))
+        if self.unicode:
+            return _c("█" * filled, "96") + _c("░" * (width - filled), "90")
+        return _c("#" * filled, "96") + _c("-" * (width - filled), "90")
+
     def update(self, done, force=False):
         self.done = int(done)
         pct = min(100.0, self.done * 100.0 / self.total) if self.total > 0 else 0.0
@@ -112,29 +170,65 @@ class ProgressBar:
             if not force and now - getattr(self, "_last_draw", 0) < 0.08:
                 return
             self._last_draw = now
+            cols = max(20, _term_width() - 1)
             if self.total > 0:
-                filled = int(self.width * pct / 100.0)
-                if self.unicode:
-                    bar = _c("█" * filled, "96") + _c("░" * (self.width - filled), "90")
-                else:
-                    bar = _c("#" * filled, "96") + _c("-" * (self.width - filled), "90")
                 eta = (self.total - self.done) / speed if speed > 0 else 0
-                msg = (f"\r  \033[K{_c(self.label, '1')} [{bar}] {pct:5.1f}%  "
-                       f"{human_size(self.done)}/{human_size(self.total)}  "
-                       f"{_c(human_rate(speed), '92')}  剩余 {human_eta(eta)}")
+                pct_txt = f"{pct:5.1f}%"
+                size_txt = f"{human_size(self.done)}/{human_size(self.total)}"
+                rate_txt = human_rate(speed)
+                eta_txt = f"剩余 {human_eta(eta)}"
+                label = _dtruncate(self.label, max(8, min(20, cols // 3)))
+                bar_w = min(self.width, max(8, cols // 4))
+                show_eta = show_rate = show_size = True
+                while True:
+                    parts = [f"  {label}", f"[{'#' * bar_w}]", pct_txt]
+                    if show_size:
+                        parts.append(size_txt)
+                    if show_rate:
+                        parts.append(rate_txt)
+                    if show_eta:
+                        parts.append(eta_txt)
+                    plain = "  ".join(parts)
+                    if _dwidth(plain) <= cols:
+                        break
+                    if bar_w > 8:
+                        bar_w -= 2
+                    elif show_eta:
+                        show_eta = False
+                    elif show_rate:
+                        show_rate = False
+                    elif _dwidth(label) > 8:
+                        label = _dtruncate(label, 8)
+                    elif show_size:
+                        show_size = False
+                    else:
+                        break
+                bar = self._bar(bar_w, pct)
+                line = f"\r\033[K  {_c(label, '1')} [{bar}] {pct_txt}"
+                if show_size:
+                    line += "  " + size_txt
+                if show_rate:
+                    line += "  " + _c(rate_txt, "92")
+                if show_eta:
+                    line += "  " + eta_txt
+                self.stream.write(line)
             else:
-                msg = (f"\r  \033[K{_c(self.label, '1')} {human_size(self.done)}  "
-                       f"{_c(human_rate(speed), '92')}")
-            self.stream.write(msg[:_term_width() + 64])
+                label = _dtruncate(self.label, max(8, min(24, cols // 3)))
+                line = f"\r\033[K  {_c(label, '1')} {human_size(self.done)}  {_c(human_rate(speed), '92')}"
+                self.stream.write(line)
             self.stream.flush()
         else:
             pct_int = int(pct // 10 * 10)
             if force or (self.total > 0 and pct_int >= self._last_pct + 10):
                 self._last_pct = pct_int
                 if self.total > 0:
-                    self.stream.write(
-                        f"  {self.label} {min(100, pct_int)}%  "
-                        f"{human_size(self.done)}/{human_size(self.total)}\n")
+                    msg = (f"  {self.label} {min(100, pct_int)}%  "
+                           f"{human_size(self.done)}/{human_size(self.total)}")
+                    if _ui is not None:
+                        for ln in _ui.wrap(msg, _ui.content_width()):
+                            self.stream.write(ln + "\n")
+                    else:
+                        self.stream.write(msg + "\n")
                 else:
                     self.stream.write(f"  {self.label} {human_size(self.done)}\n")
                 self.stream.flush()
@@ -146,7 +240,12 @@ class ProgressBar:
             self.stream.write("\n")
             self.stream.flush()
         elif ok:
-            self.stream.write(f"  {self.label} 完成（{human_size(self.done)}）\n")
+            msg = f"  {self.label} 完成（{human_size(self.done)}）"
+            if _ui is not None:
+                for ln in _ui.wrap(msg, _ui.content_width()):
+                    self.stream.write(ln + "\n")
+            else:
+                self.stream.write(msg + "\n")
             self.stream.flush()
 
 
@@ -264,7 +363,7 @@ def download(url, dest, label="下载", timeout=30, expected_sha256=None, progre
             range_total = _range_probe(url, timeout=timeout)
             if range_total:
                 try:
-                    print(f"  [{label}] 检测到分片支持，并发下载（{range_total / 1048576:.1f} MB）…")
+                    _say_info(f"{label}：检测到分片支持，并发下载（{range_total / 1048576:.1f} MB）…")
                     if _download_segmented(url, part, range_total, label,
                                            timeout=timeout, progress=progress):
                         total = range_total
@@ -274,7 +373,7 @@ def download(url, dest, label="下载", timeout=30, expected_sha256=None, progre
                         return dest
                 except Exception as e:  # noqa: BLE001 - 分片失败回退单连接
                     part.unlink(missing_ok=True)
-                    print("  " + _c("[警告]", "93") + f" 分片下载失败，回退单连接：{str(e)[:120]}")
+                    _say_warn(f"分片下载失败，回退单连接：{str(e)[:120]}")
         with _http_open(url, timeout=timeout) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             bar = ProgressBar(total, label) if progress else None
@@ -382,7 +481,10 @@ def probe_sources(urls, timeout=6, bytes_limit=512 * 1024, show=True):
                 parts.append(f"{name} 不可达")
             else:
                 parts.append(f"{name} {human_rate(speed)}")
-        print("  " + _c("[测速]", "96") + " " + "  |  ".join(parts))
+        if _ui is not None:
+            _ui.pack("  [测速] ", parts, sep="  ·  ", prefix_color="96")
+        else:
+            print("  [测速] " + "  |  ".join(parts))
     return results
 
 
@@ -398,16 +500,16 @@ def download_first(urls, dest, label="下载", expected_sha256=None, timeout=60,
         ordered = raw
     for idx, (name, url) in enumerate(ordered):
         try:
-            print(f"  [{label}] 正在从 {name} 下载…")
+            _say_info(f"正在下载 {label}：{name}")
             download(url, dest, label=f"{label} · {name}", timeout=timeout,
                      expected_sha256=expected_sha256, progress=progress)
             if min_size and dest.exists() and dest.stat().st_size < min_size:
                 raise IOError(f"文件过小（{dest.stat().st_size} 字节），疑似下载不完整")
-            print("  " + _c("[完成]", "92") + f" {label}：{dest.name}（{human_size(dest.stat().st_size)}）")
+            _say_ok(f"{label}：{dest.name}（{human_size(dest.stat().st_size)}）")
             return dest
         except Exception as e:  # noqa: BLE001 - 多源回退需要吞掉单源异常
             last_err = e
-            print("  " + _c("[警告]", "93") + f" {name} 下载失败：{str(e)[:160]}")
+            _say_warn(f"{name} 下载失败：{str(e)[:160]}")
             try:
                 Path(dest).unlink(missing_ok=True)
             except Exception:

@@ -7,11 +7,24 @@ $Target = Join-Path $PSScriptRoot 'tools\python'
 $Exe = Join-Path $Target 'python.exe'
 if ((Test-Path -LiteralPath $Exe) -and -not $Force) { exit 0 }
 
+function Get-BannerWidth {
+    $w = 58
+    if ($env:COLUMNS -match '^\d+$') {
+        $w = [Math]::Max(32, [Math]::Min(88, [int]$env:COLUMNS - 4))
+    } else {
+        try {
+            $raw = $Host.UI.RawUI.WindowSize.Width
+            if ($raw -gt 0) { $w = [Math]::Max(32, [Math]::Min(88, $raw - 4)) }
+        } catch { }
+    }
+    return $w
+}
 function Write-Banner {
+    $line = '━' * (Get-BannerWidth)
     Write-Host ''
-    Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+    Write-Host ('  ' + $line) -ForegroundColor Cyan
     Write-Host '  ◆ 考试录像控制台 · 便携 Python 准备' -ForegroundColor Cyan
-    Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+    Write-Host ('  ' + $line) -ForegroundColor Cyan
 }
 function Write-Step([string]$Msg) { Write-Host ('  ◆ ' + $Msg) -ForegroundColor Cyan }
 function Write-Ok([string]$Msg) { Write-Host ('  ✔ ' + $Msg) -ForegroundColor Green }

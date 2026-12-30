@@ -161,10 +161,10 @@ function Install-DockerDesktop {
 
 Add-DockerPath
 Write-Host ''
-Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+$bw = 58; if ($env:COLUMNS -match '^\d+$') { $bw = [Math]::Max(32, [Math]::Min(88, [int]$env:COLUMNS - 4)) } else { try { $rw = $Host.UI.RawUI.WindowSize.Width; if ($rw -gt 0) { $bw = [Math]::Max(32, [Math]::Min(88, $rw - 4)) } } catch { } }; $bline = '━' * $bw; Write-Host ('  ' + $bline) -ForegroundColor Cyan
 Write-Host '  ◆ 考试录像控制台 · Windows 环境准备' -ForegroundColor Cyan
 Write-Host '    Docker / WSL 自动检测与安装' -ForegroundColor DarkGray
-Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+$bw = 58; if ($env:COLUMNS -match '^\d+$') { $bw = [Math]::Max(32, [Math]::Min(88, [int]$env:COLUMNS - 4)) } else { try { $rw = $Host.UI.RawUI.WindowSize.Width; if ($rw -gt 0) { $bw = [Math]::Max(32, [Math]::Min(88, $rw - 4)) } } catch { } }; $bline = '━' * $bw; Write-Host ('  ' + $bline) -ForegroundColor Cyan
 Log '环境自检开始（Docker / WSL）...'
 
 # Fast path: Docker already usable (most launches).
