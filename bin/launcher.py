@@ -62,6 +62,33 @@ def ensure_docker_path():
 
 ensure_docker_path()
 
+
+def ensure_git_path():
+    """把项目自带便携 Git 放到 PATH 最前面（Windows 为 bin/tools/git 的 MinGit）。"""
+    candidates = [
+        ROOT / "tools" / "git" / "cmd" / "git.exe",
+        ROOT / "tools" / "git" / "bin" / "git.exe",
+        ROOT / "tools" / "git" / "bin" / "git",
+        ROOT / "tools" / "git" / "git.exe",
+        ROOT / "tools" / "git" / "git",
+        ROOT / "tools" / "git" / "mingw64" / "bin" / "git.exe",
+    ]
+    for exe in candidates:
+        if exe.exists():
+            d = str(exe.parent)
+            cur = os.environ.get("PATH", "")
+            parts = cur.split(os.pathsep) if cur else []
+            if d not in parts:
+                os.environ["PATH"] = d + os.pathsep + cur
+            exec_path = ROOT / "tools" / "git" / "mingw64" / "libexec" / "git-core"
+            if exec_path.exists():
+                os.environ.setdefault("GIT_EXEC_PATH", str(exec_path))
+            return str(exe)
+    return None
+
+
+ensure_git_path()
+
 # 本机已有镜像的优先顺序（国内源）
 IMAGE_CANDIDATES = [
     "docker.cnb.cool/frigate-cn/frigate:stable",

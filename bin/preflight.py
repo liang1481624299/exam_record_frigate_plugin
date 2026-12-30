@@ -44,6 +44,32 @@ def ensure_docker_path():
 
 ensure_docker_path()
 
+
+def ensure_git_path():
+    candidates = [
+        TOOLS / "git" / "cmd" / "git.exe",
+        TOOLS / "git" / "bin" / "git.exe",
+        TOOLS / "git" / "bin" / "git",
+        TOOLS / "git" / "git.exe",
+        TOOLS / "git" / "git",
+        TOOLS / "git" / "mingw64" / "bin" / "git.exe",
+    ]
+    for exe in candidates:
+        if exe.exists():
+            d = str(exe.parent)
+            cur = os.environ.get("PATH", "")
+            parts = cur.split(os.pathsep) if cur else []
+            if d not in parts:
+                os.environ["PATH"] = d + os.pathsep + cur
+            exec_path = TOOLS / "git" / "mingw64" / "libexec" / "git-core"
+            if exec_path.exists():
+                os.environ.setdefault("GIT_EXEC_PATH", str(exec_path))
+            return exe
+    return None
+
+
+ensure_git_path()
+
 results = []
 
 
@@ -95,6 +121,15 @@ def check_tools():
             add("PASS", f"工具 {name}", str(p))
         else:
             add("FAIL", f"工具 {name}", "未找到（请放入 bin/tools/）")
+    pg = ensure_git_path()
+    if pg:
+        add("PASS", "便携 Git", str(pg))
+    else:
+        sys_git = shutil.which("git")
+        if sys_git:
+            add("WARN", "便携 Git", f"未放入 bin/tools/git，将使用系统 Git: {sys_git}")
+        else:
+            add("WARN", "便携 Git", "未找到 Git，自动更新将跳过（可运行 bin/ensure_git.ps1）")
     if IS_WIN:
         py = TOOLS / "python" / "python.exe"
         pw = TOOLS / "python" / "pythonw.exe"

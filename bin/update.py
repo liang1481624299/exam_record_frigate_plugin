@@ -79,6 +79,37 @@ def ensure_docker_path():
 ensure_docker_path()
 
 
+def ensure_git_path():
+    """优先使用项目自带的便携 Git（Windows 为 bin/tools/git 下的 MinGit），找不到再退回系统 git。"""
+    candidates = [
+        ROOT / "tools" / "git" / "cmd" / "git.exe",
+        ROOT / "tools" / "git" / "bin" / "git.exe",
+        ROOT / "tools" / "git" / "bin" / "git",
+        ROOT / "tools" / "git" / "git.exe",
+        ROOT / "tools" / "git" / "git",
+        ROOT / "tools" / "git" / "mingw64" / "bin" / "git.exe",
+    ]
+    for exe in candidates:
+        if exe.exists():
+            d = str(exe.parent)
+            cur = os.environ.get("PATH", "")
+            parts = cur.split(os.pathsep) if cur else []
+            if d not in parts:
+                os.environ["PATH"] = d + os.pathsep + cur
+            exec_path = ROOT / "tools" / "git" / "mingw64" / "libexec" / "git-core"
+            if exec_path.exists():
+                os.environ.setdefault("GIT_EXEC_PATH", str(exec_path))
+            return str(exe)
+    return None
+
+
+def git_exe():
+    return ensure_git_path() or "git"
+
+
+ensure_git_path()
+
+
 def run(cmd, timeout=30, env=None, cwd=None):
     kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace",
           "timeout": timeout, "cwd": str(cwd or ROOT)}
@@ -151,9 +182,13 @@ def exam_active():
 def git_info():
     if not (PROJECT_ROOT / ".git").exists():
         return {"ok": False, "commit": "", "branch": "", "dirty": False, "message": "不是 git 仓库"}
-    c = run(["git", "rev-parse", "--short", "HEAD"], timeout=10, cwd=PROJECT_ROOT)
-    b = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=10, cwd=PROJECT_ROOT)
-    st = run(["git", "status", "--porcelain"], timeout=10, cwd=PROJECT_ROOT)
+    g = git_exe()
+    c = run([g, "rev-parse", "--short", "HEAD"], timeout=10, cwd=PROJECT_ROOT)
+    b = run([g, "rev-parse", "--abbrev-ref", "HEAD"], timeout=10, cwd=PROJECT_ROOT)
+    st = run([g, "status", "--porcelain"], timeout=10, cwd=PROJECT_ROOT)
+    if c.returncode == 127:
+        return {"ok": False, "commit": "", "branch": "", "dirty": False,
+                "message": "未找到 Git（可运行 bin/ensure_git.ps1 安装便携版）"}
     return {"ok": c.returncode == 0, "commit": (c.stdout or "").strip(),
             "branch": (b.stdout or "").strip(), "dirty": bool((st.stdout or "").strip())}
 
@@ -172,8 +207,9 @@ def git_update(cfg, log):
         info["message"] = "本地有未提交修改，跳过自动更新以免冲突"
         return info
     old_full = ""
+    g = git_exe()
     try:
-        old_full = run(["git", "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
+        old_full = run([g, "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
     except Exception:
         pass
     urls = []
@@ -191,16 +227,16 @@ def git_update(cfg, log):
             log(f"[更新] {name} 网络不可达，跳过")
             continue
         log(f"[更新] 尝试从 {name} 获取最新代码: {url}")
-        r = run(["git", "fetch", "--quiet", url, "main"], timeout=6, env=env, cwd=PROJECT_ROOT)
+        r = run([g, "fetch", "--quiet", url, "main"], timeout=6, env=env, cwd=PROJECT_ROOT)
         if r.returncode != 0:
             msg = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["拉取失败"]
             errs.append(f"{name}: {msg[0][:160]}")
             log(f"[更新] {name} 拉取超时/失败，尝试下一个源")
             continue
-        new = run(["git", "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
+        new = run([g, "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
         new_commit = (new.stdout or "").strip()
         if new_commit and new_commit != old_full:
-            m = run(["git", "merge", "--ff-only", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
+            m = run([g, "merge", "--ff-only", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
             if m.returncode != 0:
                 errs.append(f"{name}: 无法快进合并：{(m.stderr or m.stdout or '').strip()[:160]}")
                 log(f"[更新] {name} 无法快进合并")

@@ -26,6 +26,10 @@ if not exist "%ROOT%\bin\tools\python\python.exe" (
     exit /b 1
   )
 )
+if not exist "%ROOT%\bin\tools\git\cmd\git.exe" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\ensure_git.ps1"
+  if errorlevel 1 echo [提示] 便携 Git 未就绪，自动更新将尝试使用系统 Git 或跳过。
+)
 set "PY=%ROOT%\bin\tools\python\python.exe"
 "%PY%" "%ROOT%\bin\launcher.py" start --capture %*
 if errorlevel 1 pause
