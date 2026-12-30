@@ -1,4 +1,4 @@
-# Portable Git bootstrap for Windows (MinGit, no system install, no admin).
+﻿# Portable Git bootstrap for Windows (MinGit, no system install, no admin).
 # Tries the official GitHub release first, then falls back to domestic mirrors.
 $ErrorActionPreference = 'Stop'
 $Target = Join-Path $PSScriptRoot 'tools\git'

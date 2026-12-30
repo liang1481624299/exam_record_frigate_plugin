@@ -1,4 +1,4 @@
-# Windows environment bootstrap for exam_recorder.
+﻿# Windows environment bootstrap for exam_recorder.
 # Checks Docker first; if not ready, ensures WSL, updates WSL, installs Docker Desktop,
 # then starts Docker Desktop. Uses only Windows built-in PowerShell (no Python needed).
 param([switch]$Worker)

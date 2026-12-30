@@ -1,4 +1,4 @@
-# Portable MediaMTX bootstrap for Windows (no system install, no admin).
+﻿# Portable MediaMTX bootstrap for Windows (no system install, no admin).
 # Tries the official GitHub release first, then falls back to a domestic mirror.
 $ErrorActionPreference = 'Stop'
 $ToolsDir = Join-Path $PSScriptRoot 'tools'

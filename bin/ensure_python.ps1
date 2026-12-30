@@ -1,4 +1,4 @@
-# Portable Python bootstrap for Windows (no system install, no admin).
+﻿# Portable Python bootstrap for Windows (no system install, no admin).
 # Tries the official python.org zip first, then falls back to the npmmirror mirror.
 $ErrorActionPreference = 'Stop'
 $Target = Join-Path $PSScriptRoot 'tools\python'

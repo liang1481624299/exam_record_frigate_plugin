@@ -1,4 +1,4 @@
-# Portable FFmpeg / FFprobe bootstrap for Windows (no system install, no admin).
+﻿# Portable FFmpeg / FFprobe bootstrap for Windows (no system install, no admin).
 # Tries the official gyan.dev build first, then falls back to a domestic mirror.
 $ErrorActionPreference = 'Stop'
 $ToolsDir = Join-Path $PSScriptRoot 'tools'
