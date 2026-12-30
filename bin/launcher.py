@@ -25,6 +25,10 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+# Windows 便携 Python 可能不把脚本目录加入 sys.path，手动补齐以便导入 bin/ui.py
+_BIN_DIR = str(Path(__file__).resolve().parent)
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
 import ui
 
 IS_WIN = os.name == "nt"
