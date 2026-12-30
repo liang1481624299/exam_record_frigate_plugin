@@ -54,6 +54,7 @@ IMAGE_CANDIDATES = [
 
 
 def ensure_docker_path():
+    extra = []
     if IS_MAC:
         extra = [
             os.path.expanduser("~/.kiri/bin"),
@@ -61,9 +62,16 @@ def ensure_docker_path():
             "/usr/local/bin",
             "/opt/homebrew/bin",
         ]
+    elif IS_WIN:
+        extra = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources", "bin"),
+            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Docker", "Docker", "resources", "bin"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Docker", "Docker", "resources", "bin"),
+        ]
+    if extra:
         cur = os.environ.get("PATH", "")
         parts = cur.split(os.pathsep) if cur else []
-        add = [p for p in extra if os.path.isdir(p) and p not in parts]
+        add = [p for p in extra if p and os.path.isdir(p) and p not in parts]
         if add:
             os.environ["PATH"] = os.pathsep.join(add + parts)
 
