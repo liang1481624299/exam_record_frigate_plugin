@@ -26,8 +26,8 @@ from pathlib import Path
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 ROOT = Path(__file__).resolve().parent          # bin/：运行必需的程序与工具
-PROJECT_ROOT = ROOT.parent                      # 项目根目录：data/、exports/、recordings/、frontend/
-DATA = PROJECT_ROOT / "data"
+PROJECT_ROOT = ROOT.parent                      # 仓库根目录（仅保留 bin/ 与各系统启动脚本）
+DATA = ROOT / "data"                            # 运行期数据统一收在 bin/data，不暴露在根目录
 SERVER_PID = DATA / "server.pid"
 CAPTURE_PID = DATA / "capture.pid"
 PORT = 8899

@@ -67,7 +67,7 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
                      └─ frontend/index.html + review.html
                               │
                               ▼
-                     exports/（导出成品） · recordings/（原始录制） · data/（配置与状态）
+                     bin/exports/（导出成品） · bin/recordings/（原始录制） · bin/data/（配置与状态）
 ```
 
 ## 快速开始
@@ -94,7 +94,7 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 2. **自动补齐环境**：Docker 未运行时自动启动（Windows Docker Desktop / macOS Docker Desktop / Linux `systemctl start docker`），检查本机 Frigate 镜像，缺失时依次尝试国内镜像源拉取；已有镜像则启动后在后台按间隔刷新。
 3. 启动 Frigate 容器与控制台，打开 `http://127.0.0.1:8899`。启动后的后台镜像刷新不会阻塞进入考试界面。
 
-> Gitee 仓库创建后，在 `data/update.json` 中填写即可启用回退：
+> Gitee 仓库创建后，在 `bin/data/update.json` 中填写即可启用回退：
 >
 > ```json
 > {
@@ -125,7 +125,7 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 1. 双击启动脚本，浏览器打开 `http://127.0.0.1:8899`。
 2. **考前自检**：在「考前自检向导」点「开始自检」，查看逐项结果；点「试录 10 秒并回放」确认画面与声音正常；有失败项按建议处理后重试。
 3. 顶部四个按钮：**▶ 开始考试 / ■ 停止考试**，以及考试开始后的 **● 开始录制 / ■ 停止录制**；考试中显示大号已录计时和实时告警。
-4. 考生进入考区自动分段；点「停止考试」需二次确认，随后等待自动导出完成，整场成品在 `exports/` 与「已保存的录像」。
+4. 考生进入考区自动分段；点「停止考试」需二次确认，随后等待自动导出完成，整场成品在 `bin/exports/` 与「已保存的录像」。
 5. 若上次异常退出，启动后会弹出恢复窗口：选「继续本场录制」接续原场次，或「结束并整理导出」收尾已录内容。
 6. 需要批量对号时，在「考务与批量导出」上传考序表、扫描手动素材、导出本场或整天；进入「人工校对页」可预览视频、修改起止时间、合并/拆分分段、标记缺考/补录；在「自动更新与系统状态」或报告卡片可打开 `/report` 打印/下载/保存完整性报告。
 
@@ -145,25 +145,25 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 ├─ 启动控制台.cmd / 停止控制台.cmd           Windows 双击入口
 ├─ 启动控制台.sh / 停止控制台.sh              Linux 入口
 ├─ 启动控制台.command / 停止控制台.command    macOS 双击入口
-├─ frontend/                  自制前端（index.html / review.html，单文件）
-├─ bin/                       运行必需程序与工具
-│  ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
-│  ├─ preflight.py            考场机离线预检（目录 / 工具 / Docker / 镜像 / 磁盘 / 设备 / exam_zone）
-│  ├─ update.py               自动更新与环境补齐（GitHub→Gitee / Docker / 镜像）
-│  ├─ smoke_test.py           考试链路自动冒烟（录制→停止→导出→ffprobe 校验）
-│  ├─ make_offline_bundle.py  离线部署包生成
-│  ├─ server/app.py           控制台后端（Python 标准库）
-│  ├─ docker-compose.yml      Frigate 容器（挂载 ../data/config、../recordings）
-│  └─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python（不进 git）
-├─ data/                      运行数据
-│  ├─ config/config.yaml      Frigate 配置（由后端生成并保留已画的 exam_zone）
-│  ├─ config/mediamtx.yml     mediamtx 配置（RTSP :18554）
-│  └─ settings.json / 日志 / pid / 考务与批次状态 / 预留 account.json
-├─ exports/                   导出成品（手动片段在 exports/manual/）
-├─ recordings/                原始录制（Frigate /media/frigate）
-├─ docs/                      操作记录、部署、操作卡、验收清单、账号协议
-├─ skills/                    多设备通用 SKILL
-└─ README.md
+└─ bin/                       运行必需程序、工具与内部目录（根目录只暴露启动脚本）
+   ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
+   ├─ preflight.py            考场机离线预检（目录 / 工具 / Docker / 镜像 / 磁盘 / 设备 / exam_zone）
+   ├─ update.py               自动更新与环境补齐（GitHub→Gitee / Docker / 镜像）
+   ├─ smoke_test.py           考试链路自动冒烟（录制→停止→导出→ffprobe 校验）
+   ├─ make_offline_bundle.py  离线部署包生成
+   ├─ server/app.py           控制台后端（Python 标准库）
+   ├─ docker-compose.yml      Frigate 容器（挂载 ./data/config、./recordings）
+   ├─ frontend/               自制前端（index.html / review.html，单文件）
+   ├─ data/                   运行数据
+   │  ├─ config/config.yaml   Frigate 配置（由后端生成并保留已画的 exam_zone）
+   │  ├─ config/mediamtx.yml  mediamtx 配置（RTSP :18554）
+   │  └─ settings.json / 日志 / pid / 考务与批次状态 / 预留 account.json / update.json
+   ├─ exports/                导出成品（手动片段在 exports/manual/）
+   ├─ recordings/             原始录制（Frigate /media/frigate）
+   ├─ docs/                   操作记录、部署、操作卡、验收清单、账号协议
+   ├─ skills/                 多设备通用 SKILL
+   ├─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python（不进 git）
+   └─ README.md               本说明
 ```
 
 ## 接口速查

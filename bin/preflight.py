@@ -18,9 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent          # bin/
 PROJECT_ROOT = ROOT.parent
 TOOLS = ROOT / "tools"
-DATA = PROJECT_ROOT / "data"
-EXPORTS = PROJECT_ROOT / "exports"
-RECORDINGS = PROJECT_ROOT / "recordings"
+DATA = ROOT / "data"
+EXPORTS = ROOT / "exports"
+RECORDINGS = ROOT / "recordings"
 CONFIG = DATA / "config" / "config.yaml"
 URL = "http://127.0.0.1:8899"
 IS_WIN = os.name == "nt"
@@ -81,11 +81,11 @@ def tool_path(name):
 
 
 def check_dirs():
-    missing = [p.name for p in (DATA, EXPORTS, RECORDINGS, ROOT / "server", PROJECT_ROOT / "frontend") if not p.exists()]
+    missing = [p.name for p in (DATA, EXPORTS, RECORDINGS, ROOT / "server", ROOT / "frontend") if not p.exists()]
     if missing:
         add("FAIL", "项目目录", "缺少: " + ", ".join(missing))
     else:
-        add("PASS", "项目目录", "bin / data / exports / recordings / frontend 均存在")
+        add("PASS", "项目目录", "bin/data、bin/exports、bin/recordings、bin/server、bin/frontend 均存在")
 
 
 def check_tools():

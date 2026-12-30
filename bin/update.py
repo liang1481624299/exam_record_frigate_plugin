@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent          # bin/
 PROJECT_ROOT = ROOT.parent
-DATA = PROJECT_ROOT / "data"
+DATA = ROOT / "data"
 STATUS_FILE = DATA / "update_status.json"
 CONFIG_FILE = DATA / "update.json"
 IS_WIN = os.name == "nt"
@@ -342,7 +342,7 @@ def ensure_image(cfg, log, force=False):
 
 
 def ensure_dirs():
-    for p in (DATA, PROJECT_ROOT / "exports", PROJECT_ROOT / "recordings", DATA / "config"):
+    for p in (DATA, ROOT / "exports", ROOT / "recordings", DATA / "config"):
         try:
             p.mkdir(parents=True, exist_ok=True)
         except Exception:

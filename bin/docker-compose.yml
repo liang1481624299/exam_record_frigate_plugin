@@ -16,7 +16,7 @@ services:
       - "8554:8554"   # Frigate 内置 go2rtc RTSP
       - "8555:8555"   # Frigate WebRTC (tcp/udp)
     volumes:
-      - ../data/config:/config     # 相对 bin/docker-compose.yml：考试配置与 Frigate 数据库放顶层 data/config
-      - ../recordings:/media/frigate  # 顶层 recordings/ 存放 Frigate 录制/片段/导出缓存
+      - ./data/config:/config     # 相对 bin/docker-compose.yml：运行数据统一放在 bin/data/config
+      - ./recordings:/media/frigate  # bin/recordings 存放 Frigate 录制/片段/导出缓存
     environment:
       TZ: Asia/Shanghai

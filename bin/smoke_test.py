@@ -107,7 +107,7 @@ def main():
         print("[FAIL] 等待自动导出超时")
         return 1
     print("[3/4] 导出完成：", name)
-    exports = PROJECT_ROOT / "exports"
+    exports = ROOT / "exports"
     files = sorted([p for p in exports.glob("*.mp4") if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         print("[FAIL] exports/ 下没有 mp4 文件")

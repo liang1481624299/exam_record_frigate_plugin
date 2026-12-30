@@ -1,15 +1,15 @@
 # 运行期数据
-data/*
-!data/config/
-data/config/*
-!data/config/config.yaml
-!data/config/mediamtx.yml
+bin/data/*
+!bin/data/config/
+bin/data/config/*
+!bin/data/config/config.yaml
+!bin/data/config/mediamtx.yml
 *.log
 *.pid
 
 # 导出成品与录制原始文件
-exports/
-recordings/
+bin/exports/
+bin/recordings/
 
 # 外部工具二进制（ffmpeg / ffprobe / mediamtx / 便携 Python），随 bin 一起运行
 bin/tools/

@@ -38,7 +38,7 @@ IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 
 ROOT = Path(__file__).resolve().parent.parent   # bin/：运行必需的程序与工具
-PROJECT_ROOT = ROOT.parent                      # 项目根目录
+PROJECT_ROOT = ROOT.parent                      # 仓库根目录
 TOOLS = ROOT / "tools"
 
 
@@ -95,13 +95,13 @@ else:
 def _bin_exists(path):
     p = Path(path)
     return p.exists() and (IS_WIN or os.access(p, os.X_OK))
-CONF_DIR = PROJECT_ROOT / "data" / "config"
+CONF_DIR = ROOT / "data" / "config"
 CONFIG_YAML = CONF_DIR / "config.yaml"
 MEDIAMTX_YML = CONF_DIR / "mediamtx.yml"
-MEDIA_DIR = PROJECT_ROOT / "recordings"
-EXPORTS_DIR = PROJECT_ROOT / "exports"
-APP_DIR = PROJECT_ROOT / "frontend"
-DATA_DIR = PROJECT_ROOT / "data"
+MEDIA_DIR = ROOT / "recordings"
+EXPORTS_DIR = ROOT / "exports"
+APP_DIR = ROOT / "frontend"
+DATA_DIR = ROOT / "data"
 ACCOUNT_FILE = DATA_DIR / "account.json"
 
 # 预留开关：后续接入服务端下发操作员账号、考场信息与人员名单；默认不启用

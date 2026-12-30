@@ -53,7 +53,7 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copytree(PROJECT_ROOT, dest, ignore=IGNORE, dirs_exist_ok=True)
-    (dest / "data" / "config").mkdir(parents=True, exist_ok=True)
+    (dest / "bin" / "data" / "config").mkdir(parents=True, exist_ok=True)
     print("已复制项目文件（含 bin/tools）到", dest)
     if args.with_image:
         if not img:
@@ -77,7 +77,7 @@ def main():
 4. 预检通过后双击「启动控制台.cmd」（Linux 用 ./启动控制台.sh，macOS 双击 .command）。
 5. 打开 http://127.0.0.1:8899，检查实时画面、摄像头、麦克风与导出目录。
 6. 考前在 Frigate 界面画好 exam_zone（画一次会自动保留，改分辨率也不会丢）。
-7. 详细说明见 docs/考场部署与离线安装.md、docs/信息员操作卡.md。
+7. 详细说明见 bin/docs/考场部署与离线安装.md、bin/docs/信息员操作卡.md。
 """, encoding="utf-8")
     print("完成，输出目录:", out)
     return 0
