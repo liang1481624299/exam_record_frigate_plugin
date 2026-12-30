@@ -1990,6 +1990,17 @@
             </div>
           </div>
 
+          <div class="form-row">
+            <label for="sel-encoder-mode">视频编码</label>
+            <select id="sel-encoder-mode" onchange="markSettingsDirty()">
+              <option value="auto">自动（硬件优先，失败回退软件）</option>
+              <option value="hardware">硬件编码（仅硬件）</option>
+              <option value="software">软件编码 libx264（手动降级）</option>
+            </select>
+          </div>
+
+          <div class="field-note">默认自动优先硬件编码（NVENC / QSV / AMF / VAAPI / VideoToolbox），启动失败会自动回退 libx264；也可手动降级为软件编码。</div>
+          <div class="field-note" id="encoder-status">当前编码：等待采集启动</div>
           <div class="field-note">默认 8 Mbps（H.264 编码），画质与磁盘占用平衡较好。</div>
 
           <div class="form-row form-push-bottom">
@@ -2195,6 +2206,14 @@ function camSignature(d) {
   return JSON.stringify({ v: (d.video || []).map((c) => c.id || c.name), a: d.audio || [] });
 }
 
+function preferDemoDevice(options, saved) {
+  const list = Array.from(options || []);
+  if (saved && list.some((o) => o.value === saved)) return saved;
+  const demo = list.find((o) => /demo1/i.test((o.value || "") + " " + (o.textContent || "")));
+  if (demo) return demo.value;
+  return list.length ? list[0].value : "";
+}
+
 function applyCameras(data) {
   const sel = $("sel-camera");
   const as = $("sel-audio");
@@ -2213,8 +2232,9 @@ function applyCameras(data) {
   });
   if (!data.video || !data.video.length) {
     sel.innerHTML = '<option value="">未发现摄像头</option>';
-  } else if (prev && data.video.some((c) => (c.id || c.name) === prev)) {
-    sel.value = prev;
+  } else {
+    const wantV = preferDemoDevice(sel.options, prev);
+    if (wantV) sel.value = wantV;
   }
   as.innerHTML = "";
   (data.audio || []).forEach((a) => {
@@ -2223,7 +2243,10 @@ function applyCameras(data) {
     o.textContent = a;
     as.appendChild(o);
   });
-  if (prevA && (data.audio || []).includes(prevA)) as.value = prevA;
+  if (as.options.length) {
+    const wantA = preferDemoDevice(as.options, prevA);
+    if (wantA) as.value = wantA;
+  }
   sel.dataset.sig = sig;
   if (isFirst || prev !== sel.value || !sel.dataset.inited) {
     sel.dataset.inited = "1";
@@ -2318,6 +2341,7 @@ function readForm() {
     video_device: cam,
     width: w, height: h, fps: fps, input_codec: codec || "",
     bitrate_mbps: Number($("rng-br").value),
+    encoder_mode: $("sel-encoder-mode") ? $("sel-encoder-mode").value : "auto",
     audio_enabled: $("chk-audio").checked,
     audio_device: $("sel-audio").value || "",
     export_dir: $("inp-dir").value.trim() || undefined,
@@ -2596,7 +2620,7 @@ function renderExam(ex) {
   if (busy) $("settings-dirty-banner").classList.add("banner-hidden");
   else if (SETTINGS_DIRTY) $("settings-dirty-banner").classList.remove("banner-hidden");
 
-  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "chk-audio", "sel-audio", "btn-apply"].forEach((id) => {
+  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "sel-encoder-mode", "chk-audio", "sel-audio", "btn-apply"].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = busy;
   });
@@ -2790,6 +2814,15 @@ function renderOverview(o) {
   const audioOn = SETTINGS_DIRTY ? $("chk-audio").checked : !!s.audio_enabled;
   $("badge-audio").textContent = audioOn ? "音频 开" : "音频 关";
   setIcon($("badge-audio-ico"), audioOn ? "vol-on" : "vol-off", false);
+
+  const enc = o.encoder || {};
+  const encMode = enc.mode || s.encoder_mode || "auto";
+  if (!SETTINGS_DIRTY && document.activeElement !== $("sel-encoder-mode") && $("sel-encoder-mode")) {
+    $("sel-encoder-mode").value = encMode;
+  }
+  const encNames = { auto: "自动（硬件优先）", hardware: "仅硬件", software: "软件 libx264" };
+  const hwList = (enc.hardware_available || []).join(" / ") || "未检测到";
+  $("encoder-status").textContent = `当前编码：${enc.active || "等待采集启动"} · 模式：${encNames[encMode] || encMode} · 可用硬件：${hwList}`;
 
   if (document.activeElement !== $("inp-dir")) $("inp-dir").value = s.export_dir || "";
   if (document.activeElement !== $("inp-manual") && !$("inp-manual").value) $("inp-manual").value = s.manual_dir || "";
@@ -3161,6 +3194,7 @@ function initFromSettings(s) {
     $("rng-br").value = s.bitrate_mbps;
     $("val-br").textContent = s.bitrate_mbps + " Mbps";
   }
+  if ($("sel-encoder-mode")) $("sel-encoder-mode").value = s.encoder_mode || "auto";
   $("chk-audio").checked = !!s.audio_enabled;
   clearSettingsDirty();
 }

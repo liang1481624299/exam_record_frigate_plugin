@@ -144,6 +144,8 @@ DEFAULT_SETTINGS = {
     "fps": 30,
     "input_codec": "",
     "bitrate_mbps": 8,
+    "encoder_mode": "auto",
+    "last_encoder": "",
     "audio_enabled": True,
     "audio_device": "",
     "export_dir": str(EXPORTS_DIR),
@@ -393,16 +395,77 @@ def vaapi_available():
     return _vaapi_ok
 
 
-def build_capture_args(st):
+_encoders_cache = None
+
+
+def available_ffmpeg_encoders():
+    """缓存当前 ffmpeg 支持的编码器列表。"""
+    global _encoders_cache
+    if _encoders_cache is not None:
+        return set(_encoders_cache)
+    found = set()
+    try:
+        out = subprocess.run([str(FFMPEG), "-hide_banner", "-encoders"],
+                             capture_output=True, text=True, errors="replace",
+                             timeout=10, creationflags=CREATE_NO_WINDOW)
+        for line in (out.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].startswith("V"):
+                found.add(parts[1])
+    except Exception:
+        pass
+    _encoders_cache = found
+    return set(found)
+
+
+def hardware_encoder_candidates():
+    """按平台返回可用硬件 H.264 编码器优先级列表。"""
+    encs = available_ffmpeg_encoders()
+    out = []
+    if IS_WIN:
+        for name in ("h264_nvenc", "h264_qsv", "h264_amf"):
+            if name in encs:
+                out.append(name)
+    elif IS_MAC:
+        if "h264_videotoolbox" in encs:
+            out.append("h264_videotoolbox")
+    else:
+        if vaapi_available() and "h264_vaapi" in encs:
+            out.append("h264_vaapi")
+        for name in ("h264_nvenc", "h264_qsv"):
+            if name in encs:
+                out.append(name)
+    return out
+
+
+def capture_encoder_candidates(st):
+    """返回本次采集尝试的编码器顺序：auto=硬件优先+软件回退，hardware=仅硬件，software=手动降级。"""
+    mode = str((st or {}).get("encoder_mode") or "auto").strip().lower()
+    hw = hardware_encoder_candidates()
+    if mode == "software":
+        return ["libx264"]
+    if mode == "hardware":
+        return hw
+    plan = []
+    for enc in hw + ["libx264"]:
+        if enc not in plan:
+            plan.append(enc)
+    return plan
+
+
+def build_capture_args(st, encoder=None):
     """按平台生成采集参数（Windows: dshow / Linux: v4l2(+pulse/tcp/alsa) / macOS: avfoundation）"""
     ff = str(FFMPEG)
     w, h = int(st["width"]), int(st["height"])
     fps = int(st.get("fps", 30))
     codec = (st.get("input_codec") or "").lower()
     audio_dev = st.get("audio_device") if (st.get("audio_enabled") and st.get("audio_device")) else None
+    if not encoder:
+        plan = capture_encoder_candidates(st)
+        encoder = plan[0] if plan else "libx264"
 
     args = [ff, "-hide_banner", "-loglevel", "warning", "-nostdin"]
-    use_vaapi = (not IS_WIN and not IS_MAC and vaapi_available())
+    use_vaapi = (encoder == "h264_vaapi")
     if use_vaapi:
         args += ["-vaapi_device", "/dev/dri/renderD128"]
     has_audio = bool(audio_dev)
@@ -439,21 +502,25 @@ def build_capture_args(st):
     bitrate = str(br) + "k"
     maxrate = str(br) + "k"
     bufsize = str(br * 2) + "k"
-    if use_vaapi:
-        args += ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi",
-                 "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
-                 "-g", str(fps)]
-    elif IS_MAC:
-        # macOS 用 VideoToolbox 硬件编码，降低 CPU 占用，避免 Frigate 重启时采集被饿死
+    rate_args = ["-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize, "-g", str(fps)]
+    if encoder == "h264_vaapi":
+        args += ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"] + rate_args
+    elif encoder == "h264_videotoolbox":
+        # macOS VideoToolbox 硬件编码，降低 CPU 占用，避免 Frigate 重启时采集被饿死
         args += ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1",
-                 "-profile:v", "high",
-                 "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
-                 "-g", str(fps)]
+                 "-profile:v", "high"] + rate_args
+    elif encoder == "h264_nvenc":
+        args += ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll",
+                 "-profile:v", "high", "-pix_fmt", "yuv420p"] + rate_args
+    elif encoder == "h264_qsv":
+        args += ["-c:v", "h264_qsv", "-preset", "veryfast",
+                 "-profile:v", "high", "-pix_fmt", "nv12"] + rate_args
+    elif encoder == "h264_amf":
+        args += ["-c:v", "h264_amf", "-quality", "speed",
+                 "-profile:v", "high", "-pix_fmt", "yuv420p"] + rate_args
     else:
         args += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-                 "-profile:v", "high", "-pix_fmt", "yuv420p",
-                 "-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize,
-                 "-g", str(fps)]
+                 "-profile:v", "high", "-pix_fmt", "yuv420p"] + rate_args
     if has_audio:
         args += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
     else:
@@ -473,18 +540,37 @@ def start_capture(st=None):
             return False, f"找不到 mediamtx（{MEDIAMTX}）"
         if not ensure_mediamtx():
             return False, "mediamtx 启动失败（RTSP 端口未监听）"
-        stop_capture()
-        time.sleep(0.6)
-        log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
-        args = build_capture_args(st)
-        p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log,
-                             cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
-        CAPTURE_PID.write_text(str(p.pid))
-        time.sleep(1.6)
-        if p.poll() is not None:
+        plan = capture_encoder_candidates(st)
+        if not plan:
+            return False, "当前设置为仅硬件编码，但未检测到可用硬件编码器；请改为「自动」或「软件编码」"
+        last_err = ""
+        for idx, enc in enumerate(plan):
+            stop_capture()
+            time.sleep(0.6)
+            log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
+            args = build_capture_args(st, encoder=enc)
+            p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log,
+                                 cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
+            log.close()
+            CAPTURE_PID.write_text(str(p.pid))
+            time.sleep(1.6)
+            if p.poll() is None:
+                if str(st.get("last_encoder") or "") != enc:
+                    st["last_encoder"] = enc
+                    try:
+                        save_settings(st)
+                    except Exception:
+                        pass
+                fallback = "（硬件编码不可用，已自动回退软件编码）" if idx > 0 else ""
+                return True, f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
             tail = read_log_tail(CAPTURE_LOG, 6)
-            return False, "采集进程启动后立即退出：" + tail
-        return True, f"采集已启动 (pid {p.pid})"
+            last_err = f"{enc}: {tail}"
+            try:
+                if CAPTURE_PID.exists() and int(CAPTURE_PID.read_text().strip()) == p.pid:
+                    CAPTURE_PID.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return False, "采集进程启动后立即退出：" + last_err
 
 
 def stop_capture():
@@ -1506,7 +1592,8 @@ def _finish_exam_export(name):
 
 
 def compute_exam_segments(sess):
-    """用 Frigate 的 person 事件算「考生段」：进入 exam_zone 开始、离开结束，间隔 <=8 秒的合并为同一段"""
+    """用 Frigate 的 person 事件算「考生段」：进入 exam_zone 开始、离开结束。
+    只合并时间重叠的重复事件，不再合并有间隔的相邻事件，避免上下场过快被并成同一考生段。"""
     if not sess or not sess.get("start_at"):
         return []
     sid = int(sess["start_at"])
@@ -1546,7 +1633,7 @@ def compute_exam_segments(sess):
     raw.sort(key=lambda x: x["start"])
     merged = []
     for r in raw:
-        if merged and r["start"] - merged[-1]["end"] <= 8:
+        if merged and r["start"] < merged[-1]["end"]:
             merged[-1]["end"] = max(merged[-1]["end"], r["end"])
             merged[-1]["ongoing"] = merged[-1]["ongoing"] or r["ongoing"]
             if r.get("id"):
@@ -2564,6 +2651,11 @@ def overview():
         "exam": {},
         "manual": {},
         "recording": {"state": "unknown", "active": False},
+        "encoder": {
+            "mode": str(s.get("encoder_mode") or "auto"),
+            "active": str(s.get("last_encoder") or ""),
+            "hardware_available": hardware_encoder_candidates(),
+        },
     }
     cam_fps = None
     try:
@@ -3265,6 +3357,87 @@ def compute_alerts(o):
     return alerts
 
 
+def _archive_previous_exports():
+    """把上一次运行留下的导出文件移到 data/previous_runs，界面上保持全新空列表。"""
+    try:
+        dst = Path(load_settings().get("export_dir") or EXPORTS_DIR)
+    except Exception:
+        dst = EXPORTS_DIR
+    if not dst.exists():
+        return
+    items = []
+    try:
+        for f in dst.iterdir():
+            if f.is_file() and (f.suffix.lower() in VIDEO_EXTS or f.name == "manifest.csv"
+                                or f.name.startswith("考试报告_")):
+                items.append(f)
+            elif f.is_dir() and f.name == "manual":
+                items.append(f)
+    except Exception:
+        return
+    if not items:
+        return
+    base = DATA_DIR / "previous_runs"
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    arch = base / ts / "exports"
+    n = 1
+    while arch.parent.exists():
+        arch = base / f"{ts}_{n}" / "exports"
+        n += 1
+    arch.mkdir(parents=True, exist_ok=True)
+    for p in items:
+        try:
+            shutil.move(str(p), str(arch / p.name))
+        except Exception:
+            # 归档失败时至少不要让它出现在本次已保存列表里
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    remove_file_safe(p)
+            except Exception:
+                pass
+
+
+def reset_runtime_state_on_boot():
+    """每次打开控制台都重置为全新考场：清空考生段、考务信息与已保存录像记录。"""
+    _archive_previous_exports()
+    for f in (ROSTER_FILE, BATCH_FILE, MANUAL_FILE, HISTORY_FILE,
+              MANIFEST_RECORDS, SELFCHECK_RESULT, SELFCHECK_FILE):
+        try:
+            remove_file_safe(f)
+        except Exception:
+            pass
+    try:
+        save_session(dict(_IDLE_SESSION, stop_reason="控制台启动，已重置为全新状态"))
+    except Exception:
+        pass
+    try:
+        save_manual_record(dict(_IDLE_MANUAL))
+    except Exception:
+        pass
+    try:
+        save_export_state({"copied": {}})
+    except Exception:
+        pass
+    try:
+        st = load_settings()
+        changed = False
+        for k in ("exam_room", "exam_session", "manual_dir", "last_encoder"):
+            if st.get(k):
+                st[k] = ""
+                changed = True
+        if changed:
+            save_settings(st)
+    except Exception:
+        pass
+    try:
+        _seg_cache.update({"key": None, "ts": 0, "data": []})
+        _invalidate_rec_state()
+    except Exception:
+        pass
+
+
 def detect_interrupted_session_on_boot():
     s = load_session()
     phase = s.get("phase")
@@ -3900,6 +4073,14 @@ class Handler(BaseHTTPRequestHandler):
         for k in ("video_device", "audio_device", "input_codec"):
             if k in body:
                 s[k] = body[k]
+        if "encoder_mode" in body:
+            mode = str(body.get("encoder_mode") or "auto").strip().lower()
+            if mode not in ("auto", "hardware", "software"):
+                return {"ok": False, "error": "无效的视频编码模式"}
+            if mode == "hardware" and not hardware_encoder_candidates():
+                return {"ok": False, "error": "当前未检测到可用硬件编码器，请选择「自动」或「软件编码」"}
+            s["encoder_mode"] = mode
+            s["last_encoder"] = ""
         for k in ("width", "height", "fps"):
             if k in body:
                 s[k] = int(body[k])
@@ -3955,7 +4136,7 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "server.pid").write_text(str(os.getpid()))
     try:
-        detect_interrupted_session_on_boot()
+        reset_runtime_state_on_boot()
     except Exception:
         pass
     threading.Thread(target=export_watcher, daemon=True).start()

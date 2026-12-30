@@ -8,7 +8,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\bootstrap_env.ps
 set "ENV_RC=%ERRORLEVEL%"
 if "%ENV_RC%"=="3010" (
   echo.
-  echo [提示] WSL/Docker 安装需要重启电脑，重启后请再次双击“启动控制台.cmd”。
+  echo [提示] WSL/Docker 安装需要重启电脑，重启后请再次双击“Windows启动控制台.cmd”。
   pause
   exit /b 3010
 )

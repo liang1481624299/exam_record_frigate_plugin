@@ -74,7 +74,7 @@ def main():
 3. 进入 exam_record_frigate_plugin，先做离线预检：
    bin\\tools\\python\\python.exe bin\\launcher.py doctor
    （Linux/macOS 用 python3 bin/launcher.py doctor）
-4. 预检通过后双击「启动控制台.cmd」（Linux 用 ./启动控制台.sh，macOS 双击 .command）。
+4. 预检通过后双击「Windows启动控制台.cmd」（Linux 用 ./linux启动控制台.sh，macOS 双击 .command）。
 5. 打开 http://127.0.0.1:8899，检查实时画面、摄像头、麦克风与导出目录。
 6. 考前在 Frigate 界面画好 exam_zone（画一次会自动保留，改分辨率也不会丢）。
 7. 详细说明见 bin/docs/考场部署与离线安装.md、bin/docs/信息员操作卡.md。

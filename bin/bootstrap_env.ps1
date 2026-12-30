@@ -1,4 +1,4 @@
-﻿# Windows environment bootstrap for exam_recorder.
+# Windows environment bootstrap for exam_recorder.
 # Checks Docker first; if not ready, ensures WSL, updates WSL, installs Docker Desktop,
 # then starts Docker Desktop. Uses only Windows built-in PowerShell (no Python needed).
 param([switch]$Worker)
@@ -187,7 +187,7 @@ if (-not (Test-WslInstalled)) {
         $rc = Run-Wsl @('--install', '--no-distribution', '--web-download')
     }
     if (-not (Test-WslInstalled)) {
-        Log 'WSL 已发起安装，但需要重启 Windows 才能生效。请重启后再次双击“启动控制台.cmd”，脚本会继续自动更新 WSL 并安装 Docker。'
+        Log 'WSL 已发起安装，但需要重启 Windows 才能生效。请重启后再次双击“Windows启动控制台.cmd”，脚本会继续自动更新 WSL 并安装 Docker。'
         exit 3010
     }
 }
@@ -215,7 +215,7 @@ Add-DockerPath
 Log 'Docker Desktop 已安装，准备启动...'
 if (-not (Start-DockerDesktop $desktop)) { exit 1 }
 if (-not (Wait-DockerReady 300)) {
-    Log 'Docker 服务未能在 5 分钟内就绪。若刚安装完成，请重启电脑后再次双击“启动控制台.cmd”。'
+    Log 'Docker 服务未能在 5 分钟内就绪。若刚安装完成，请重启电脑后再次双击“Windows启动控制台.cmd”。'
     exit 3010
 }
 Log 'Docker 已就绪，环境自检完成。'

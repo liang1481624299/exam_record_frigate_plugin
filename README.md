@@ -85,9 +85,9 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 
 | 系统 | 启动 | 停止 | 命令行 |
 | :--- | :--- | :--- | :--- |
-| Windows | 双击 `启动控制台.cmd` | `停止控制台.cmd` | `bin\tools\python\python.exe bin\launcher.py start` |
-| Linux | `./启动控制台.sh` | `./停止控制台.sh` | `python3 bin/launcher.py start` |
-| macOS | 双击 `启动控制台.command` | `停止控制台.command` | `python3 bin/launcher.py start` |
+| Windows | 双击 `Windows启动控制台.cmd` | `Windows停止控制台.cmd` | `bin\tools\python\python.exe bin\launcher.py start` |
+| Linux | `./linux启动控制台.sh` | `./linux停止控制台.sh` | `python3 bin/launcher.py start` |
+| macOS | 双击 `mac启动控制台.command` | `mac停止控制台.command` | `python3 bin/launcher.py start` |
 
 启动流程（`bin/launcher.py start`）：
 1. **自动更新检查**（`bin/update.py --on-start`）：本地工作区干净时从 GitHub 拉取最新 `main`，失败自动尝试 Gitee；有未提交修改、考试进行中或存在待恢复考试时自动跳过，绝不覆盖本地修改。
@@ -142,9 +142,9 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 
 ```
 exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_plugin）
-├─ 启动控制台.cmd / 停止控制台.cmd           Windows 双击入口
-├─ 启动控制台.sh / 停止控制台.sh              Linux 入口
-├─ 启动控制台.command / 停止控制台.command    macOS 双击入口
+├─ Windows启动控制台.cmd / Windows停止控制台.cmd           Windows 双击入口
+├─ linux启动控制台.sh / linux停止控制台.sh              Linux 入口
+├─ mac启动控制台.command / mac停止控制台.command    macOS 双击入口
 ├─ README.md                 项目说明（GitHub 首页展示）
 └─ bin/                       运行必需程序、工具与内部目录
    ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）

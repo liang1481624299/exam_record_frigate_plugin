@@ -15,9 +15,11 @@ description: 音乐学院考试录像系统的跨设备部署与操作技能（F
 - **所有操作、命令、踩坑都追加到项目 `docs/操作步骤与命令记录.md`**；需求与进度在 `README.md` 第 0 节。
 - **项目位置**：Windows `D:\frigate_test_plugin`（不要放 C 盘）；ArchBook/Linux `~/桌面/frigate_test_plugin`；macOS 放用户目录或应用程序旁均可，保持整个文件夹可写。
 - 平台分支（`server/app.py`、`launcher.py` 已内置）：
-  - Windows：DirectShow `dshow` + `libx264` + 便携 `tools\python\pythonw.exe` + `启动控制台.cmd`
-  - Linux：V4L2 `/dev/videoN` + `v4l2-ctl`；音频优先 `tcp://127.0.0.1:8098` / `alsa:...` / PulseAudio；编码优先 VAAPI（`/dev/dri/renderD128` + `h264_vaapi`）失败回退 `libx264`；入口 `启动控制台.sh`
-  - macOS：AVFoundation `avfoundation`（`ffmpeg -list_devices` 枚举）+ `libx264`；入口 `启动控制台.command`（**代码分支已写，尚未在真实 macOS 上实机验证，首次部署按 §2 逐项确认**）
+  - Windows：DirectShow `dshow` + 视频编码默认 `auto`（NVENC / QSV / AMF 硬件优先，启动失败自动回退 `libx264`；可手动降级软件编码）+ 便携 `tools\python\pythonw.exe` + `Windows启动控制台.cmd`
+  - Linux：V4L2 `/dev/videoN` + `v4l2-ctl`；音频优先 `tcp://127.0.0.1:8098` / `alsa:...` / PulseAudio；编码优先 VAAPI / NVENC / QSV（`h264_vaapi` 用 `/dev/dri/renderD128`），失败自动回退 `libx264`；入口 `linux启动控制台.sh`
+  - macOS：AVFoundation `avfoundation`（`ffmpeg -list_devices` 枚举）+ 编码优先 VideoToolbox，失败回退 `libx264`；入口 `mac启动控制台.command`（**代码分支已写，尚未在真实 macOS 上实机验证，首次部署按 §2 逐项确认**）
+- **每次启动控制台都从全新状态开始**：自动清空考生段、考务信息、批次与已保存录像列表；旧导出会归档到 `bin/data/previous_runs/`，不会出现在本次界面。
+- **快速上下场**：考生段只合并时间重叠的重复事件，不再把相邻有间隔的事件自动并成同一段。
 
 ## 1. 系统自检（先做，再动任何东西）
 
@@ -107,9 +109,9 @@ Windows 用 `-f dshow -rtbufsize 512M -i video="<摄像头名>":audio="<麦克�
 
 | 系统 | 启动 | 停止 | 命令行 |
 |---|---|---|---|
-| Windows | 双击 `启动控制台.cmd` | `停止控制台.cmd` | `python launcher.py start` / `stop` |
-| Linux | `./启动控制台.sh` | `./停止控制台.sh` | `python3 launcher.py start` / `stop` |
-| macOS | 双击 `启动控制台.command` | `停止控制台.command` | `python3 launcher.py start` / `stop` |
+| Windows | 双击 `Windows启动控制台.cmd` | `Windows停止控制台.cmd` | `python launcher.py start` / `stop` |
+| Linux | `./linux启动控制台.sh` | `./linux停止控制台.sh` | `python3 launcher.py start` / `stop` |
+| macOS | 双击 `mac启动控制台.command` | `mac停止控制台.command` | `python3 launcher.py start` / `stop` |
 
 - 无浏览器环境（通过 agent/SSH 启动）：`FRIGATE_NO_BROWSER=1 python3 launcher.py start`（PowerShell：`$env:FRIGATE_NO_BROWSER='1'; python launcher.py start`）。
 - 其他子命令：`launcher.py status`（摘要）、`launcher.py restart`、`--capture`（启动即开始采集）。
