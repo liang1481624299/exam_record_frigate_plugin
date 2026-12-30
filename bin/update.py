@@ -188,7 +188,7 @@ def git_info():
     st = run([g, "status", "--porcelain"], timeout=10, cwd=PROJECT_ROOT)
     if c.returncode == 127:
         return {"ok": False, "commit": "", "branch": "", "dirty": False,
-                "message": "未找到 Git（可运行 bin/ensure_git.ps1 安装便携版）"}
+                "message": "未找到 Git（项目便携版目录：bin/tools/git；Windows 可运行 bin/ensure_git.ps1）"}
     return {"ok": c.returncode == 0, "commit": (c.stdout or "").strip(),
             "branch": (b.stdout or "").strip(), "dirty": bool((st.stdout or "").strip())}
 
@@ -204,7 +204,7 @@ def git_update(cfg, log):
         info["message"] = gi.get("message") or "不是 git 仓库，跳过"
         return info
     if gi.get("dirty"):
-        info["message"] = "本地有未提交修改，跳过自动更新以免冲突"
+        info["message"] = "本地有未提交修改，已跳过代码更新"
         return info
     old_full = ""
     g = git_exe()
@@ -247,7 +247,7 @@ def git_update(cfg, log):
             log(f"[更新] {info['message']}")
             return info
         info.update({"ok": True, "updated": False, "source": name, "after": gi.get("commit"),
-                     "message": f"已是最新（{gi.get('commit')}）"})
+                     "message": f"当前已是最新版本（{gi.get('commit')}）"})
         log(f"[更新] {info['message']}")
         return info
     info["message"] = "；".join(errs) if errs else "没有配置可用的更新源"

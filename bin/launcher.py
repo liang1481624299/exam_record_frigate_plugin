@@ -15,6 +15,7 @@
 """
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -23,6 +24,8 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
+
+import ui
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
@@ -210,7 +213,7 @@ def compose_up(comp, env):
         return r
     msg = ((r.stderr or "") + "\n" + (r.stdout or "")).lower()
     if "already in use" in msg or "conflict" in msg:
-        print("      检测到旧 frigate 容器占用名称，清理旧容器后重建（录制与配置数据在宿主机目录，不受影响）...", flush=True)
+        ui.info("检测到旧 frigate 容器占用名称，清理旧容器后重建（不影响宿主机录制与配置数据）")
         run(["docker", "rm", "-f", "frigate"], timeout=60)
         r = run(cmd, timeout=240, env=env)
     return r
@@ -264,16 +267,47 @@ def api_post(path, body=None, timeout=30):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _clean_update_line(line):
+    line = re.sub(r"^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+\]\s*", "", (line or "").strip())
+    line = re.sub(r"^\[(更新|镜像)\]\s*", "", line)
+    return line.strip()
+
+
 def run_auto_update():
     """启动前自动更新项目（GitHub→Gitee）、确保 Docker 可用并补齐镜像。"""
     upd = ROOT / "update.py"
     if not upd.exists():
         return
-    print("[0/3] 检查环境与自动更新（网络不通会自动跳过，不阻塞启动）...", flush=True)
+    ui.step(1, 4, "检查代码更新与运行环境")
     r = run([sys.executable, str(upd), "--on-start"], timeout=60)
-    lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]
-    for line in lines[-8:]:
-        print("      " + line)
+    st_path = DATA / "update_status.json"
+    st = {}
+    try:
+        if st_path.exists():
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+    except Exception:
+        st = {}
+    if st:
+        git = st.get("git") or {}
+        dk = st.get("docker") or {}
+        im = st.get("image") or {}
+        if st.get("skipped"):
+            ui.keyval("代码更新", st["skipped"])
+        elif git:
+            ui.keyval("代码更新", git.get("message") or ("完成" if git.get("ok") else "未更新"))
+        if dk:
+            ui.keyval("Docker", dk.get("message") or ("可用" if dk.get("ok") else "不可用"))
+        if im:
+            ui.keyval("Frigate 镜像", im.get("message") or ("可用" if im.get("ok") else "不可用"))
+        if st.get("restart_required"):
+            ui.warn("代码已更新，本次启动后生效；如页面未刷新，请稍后重新打开控制台")
+        for msg in st.get("errors") or []:
+            if msg and msg not in (git.get("message"), dk.get("message"), im.get("message")):
+                ui.warn(msg)
+        return
+    lines = [x for x in (_clean_update_line(x) for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()) if x]
+    for line in lines[-4:]:
+        ui.info(line)
 
 
 def spawn_image_refresh():
@@ -294,57 +328,69 @@ def spawn_image_refresh():
 
 
 def cmd_start(args):
-    print("== exam_record_frigate_plugin 跨平台启动器 ==")
+    ui.banner("考试录像控制台", "跨平台启动器 · exam_record_frigate_plugin")
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
         try:
             run_auto_update()
         except Exception as e:
-            print("[警告] 自动更新检查异常，继续启动:", str(e)[:160])
+            ui.warn("自动更新检查异常，继续启动：" + str(e)[:160])
+    else:
+        ui.step(1, 4, "跳过代码更新检查（EXAM_SKIP_UPDATE=1）")
+
+    ui.step(2, 4, "检查 Docker 与启动 Frigate 容器")
     r = run(["docker", "info"], timeout=25)
     if r.returncode != 0:
-        print("[错误] 无法连接 Docker 服务。请确认 Docker 已启动（Windows: Docker Desktop；Linux: systemctl start docker）。")
+        ui.error("无法连接 Docker 服务")
+        ui.info("请先启动 Docker Desktop（Windows）或 docker 服务（Linux）后重试")
         if (r.stderr or "").strip():
-            print("       " + r.stderr.strip().splitlines()[-1][:200])
+            ui.info(r.stderr.strip().splitlines()[-1][:200])
         return 1
     comp = compose_cmd()
     if not comp:
-        print("[错误] 未找到 docker compose（或 docker-compose）")
+        ui.error("未找到 docker compose（或 docker-compose）")
         return 1
     img = pick_image()
     if not img:
-        print("[错误] 本机没有可用的 Frigate 镜像。请先拉取镜像，或设置环境变量 FRIGATE_IMAGE 指定。")
+        ui.error("本机没有可用的 Frigate 镜像")
+        ui.info("请先拉取镜像，或设置环境变量 FRIGATE_IMAGE 指定镜像")
         return 1
+    ui.keyval("使用镜像", img)
 
     env = os.environ.copy()
     env["FRIGATE_IMAGE"] = img
-    print(f"[1/3] 启动 Frigate 容器（镜像: {img}）...")
     r = compose_up(comp, env)
     if r.returncode != 0:
-        print("[错误] docker compose up 失败：")
-        print((r.stderr or r.stdout or "").strip()[-600:])
+        ui.error("Frigate 容器启动失败")
+        ui.info((r.stderr or r.stdout or "").strip()[-600:])
         return 1
+    ui.ok("Frigate 容器已启动")
 
-    print("[2/3] 启动控制台服务...")
+    ui.step(3, 4, "启动控制台服务")
     start_server()
     if not wait_port(PORT, 25):
-        print("[错误] 控制台服务未能在 8899 端口启动，请查看 bin/data/server.err.log")
+        ui.error("控制台服务未能在 8899 端口启动")
+        ui.info("请查看日志：bin/data/server.err.log")
         return 1
+    ui.ok("控制台服务已就绪")
 
+    ui.step(4, 4, "启动摄像头采集并打开页面")
     if "--no-capture" not in args:
         try:
             res = api_post("/api/capture/start")
-            print("      采集:", res.get("message") or res, flush=True)
+            ui.keyval("采集", res.get("message") or res)
         except Exception as e:
-            print("      [警告] 启动采集失败:", e, flush=True)
+            ui.warn("启动采集失败：" + str(e))
+    else:
+        ui.keyval("采集", "已跳过（--no-capture）")
 
-    print(f"[3/3] 控制台就绪: {URL}", flush=True)
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
         spawn_image_refresh()
     if os.environ.get("FRIGATE_NO_BROWSER") not in ("1", "true", "True"):
         if open_browser(URL):
-            print("      已打开控制台页面；若浏览器没有弹出，请手动访问 " + URL, flush=True)
+            ui.info("已打开控制台页面；若浏览器没有弹出，请手动访问 " + URL)
         else:
-            print("      [提示] 未能自动打开浏览器，请手动访问 " + URL, flush=True)
+            ui.info("未能自动打开浏览器，请手动访问 " + URL)
+    ui.finish(f"控制台地址：{URL}")
     return 0
 
 
@@ -379,13 +425,14 @@ def open_browser(url):
 
 
 def cmd_stop(args):
+    ui.banner("考试录像控制台", "正在停止服务")
     try:
         api_post("/api/capture/stop", timeout=3)
     except Exception:
         pass
     kill_pid_file(CAPTURE_PID)
     kill_pid_file(SERVER_PID)
-    print("已停止采集与控制台服务")
+    ui.ok("已停止采集与控制台服务")
     if "--all" in args:
         comp = compose_cmd()
         if comp:
@@ -394,24 +441,24 @@ def cmd_stop(args):
             r = run(["docker", "ps", "-q", "-f", "name=^/frigate$"], timeout=15)
             if (r.stdout or "").strip():
                 run(["docker", "rm", "-f", "frigate"], timeout=60)
-            print("已停止 Frigate 容器")
+            ui.ok("已停止 Frigate 容器")
     return 0
 
 
 def cmd_status(args):
-    print("== exam_record_frigate_plugin 状态 ==")
+    ui.banner("考试录像控制台", "运行状态")
     r = run(["docker", "ps", "--filter", "name=frigate", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
-    print("Frigate 容器:", (r.stdout or "").strip().replace("\n", " | ") or "未运行")
+    ui.keyval("Frigate 容器", (r.stdout or "").strip().replace("\n", " | ") or "未运行")
     try:
         with urllib.request.urlopen(URL + "/api/overview", timeout=5) as resp:
             info = json.loads(resp.read().decode("utf-8", "replace"))
         cap = info.get("capture", {})
         fr = info.get("frigate", {})
-        print("控制台服务  : 运行中 (8899)")
-        print("采集        :", "运行中 pid=%s" % cap.get("pid") if cap.get("running") else "未运行")
-        print("Frigate    :", ("正常，版本 " + str(fr.get("version"))) if fr.get("ok") else ("未连接 " + str(fr.get("error", ""))))
+        ui.keyval("控制台服务", "运行中 (8899)")
+        ui.keyval("采集", "运行中 pid=%s" % cap.get("pid") if cap.get("running") else "未运行")
+        ui.keyval("Frigate", ("正常，版本 " + str(fr.get("version"))) if fr.get("ok") else ("未连接 " + str(fr.get("error", ""))))
     except Exception:
-        print("控制台服务  : 未运行")
+        ui.keyval("控制台服务", "未运行")
     return 0
 
 
