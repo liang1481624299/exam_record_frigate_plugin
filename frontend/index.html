@@ -3,740 +3,2001 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>考试录像 · 控制台</title>
+<title>考试录像控制台</title>
+<script>
+(function () {
+  try {
+    var mode = localStorage.getItem("exam_theme") || "auto";
+    if (mode !== "light" && mode !== "dark" && mode !== "auto") mode = "auto";
+    var dark = mode === "dark" || (mode === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme-mode", mode);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "light");
+    document.documentElement.setAttribute("data-theme-mode", "auto");
+  }
+})();
+</script>
 <style>
-  :root {
-    --bg: #eef2f7;
+  :root, [data-theme="light"] {
+    --bg: #f4f6f8;
     --surface: #ffffff;
-    --surface-2: #f8fafc;
-    --ink: #0f172a;
-    --ink-2: #334155;
-    --muted: #64748b;
-    --faint: #94a3b8;
-    --line: #e2e8f0;
-    --line-soft: #eef2f7;
-    --blue: #2563eb;
-    --blue-2: #1d4ed8;
-    --green: #10b981;
-    --green-2: #059669;
-    --red: #e11d48;
-    --red-2: #be123c;
-    --amber: #f59e0b;
-    --amber-2: #d97706;
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px rgba(15, 23, 42, .05);
-    --shadow-lg: 0 24px 60px rgba(15, 23, 42, .22), 0 4px 12px rgba(15, 23, 42, .08);
+    --surface-2: #f0f2f5;
+    --surface-hover: #e6e9ee;
+    --border: #e2e6ec;
+    --border-strong: #cfd6e0;
+    --text: #111827;
+    --text-secondary: #4b5563;
+    --text-muted: #6b7280;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.11);
+    --success: #16a34a;
+    --success-hover: #15803d;
+    --success-soft: rgba(22, 163, 74, 0.12);
+    --success-text: #15803d;
+    --danger: #dc2626;
+    --danger-hover: #b91c1c;
+    --danger-soft: rgba(220, 38, 38, 0.11);
+    --danger-text: #b91c1c;
+    --warning: #d97706;
+    --warning-soft: rgba(217, 119, 6, 0.13);
+    --warning-text: #b45309;
+    --focus-ring: rgba(37, 99, 235, 0.24);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+    --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.16);
+    --switch-bg: #d1d5db;
+    --scrim: rgba(15, 23, 42, 0.48);
+    --toast-bg: #111827;
+    --toast-fg: #f9fafb;
+    color-scheme: light;
   }
+
+  [data-theme="dark"] {
+    --bg: #0f1115;
+    --surface: #171a21;
+    --surface-2: #20252f;
+    --surface-hover: #2a303c;
+    --border: #2a303c;
+    --border-strong: #374151;
+    --text: #f3f4f6;
+    --text-secondary: #9ca3af;
+    --text-muted: #7c8594;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --success: #22c55e;
+    --success-hover: #16a34a;
+    --success-soft: rgba(34, 197, 94, 0.16);
+    --success-text: #4ade80;
+    --danger: #ef4444;
+    --danger-hover: #dc2626;
+    --danger-soft: rgba(239, 68, 68, 0.16);
+    --danger-text: #f87171;
+    --warning: #f59e0b;
+    --warning-soft: rgba(245, 158, 11, 0.16);
+    --warning-text: #fbbf24;
+    --focus-ring: rgba(59, 130, 246, 0.34);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.32);
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.6);
+    --switch-bg: #374151;
+    --scrim: rgba(0, 0, 0, 0.68);
+    --toast-bg: #252b36;
+    --toast-fg: #f3f4f6;
+    color-scheme: dark;
+  }
+
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; padding: 0; min-height: 100%; }
-  body {
-    background:
-      radial-gradient(1100px 520px at 8% -8%, rgba(37, 99, 235, .12), transparent 62%),
-      radial-gradient(900px 460px at 96% -4%, rgba(16, 185, 129, .10), transparent 60%),
-      var(--bg);
-    color: var(--ink);
-    font-family: "Segoe UI Variable Display", "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 26px 24px 64px; }
 
-  /* ---------- 顶栏 ---------- */
-  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 4px 2px 20px; flex-wrap: wrap; }
-  .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
-  .brand-mark {
-    width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; color: #fff; flex: 0 0 auto;
-    background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 45%, #0ea5e9 100%);
-    box-shadow: 0 10px 24px rgba(37, 99, 235, .30), inset 0 1px 0 rgba(255, 255, 255, .28);
-  }
-  .brand-mark svg { width: 24px; height: 24px; }
-  .brand-text h1 { font-size: 23px; line-height: 1.15; font-weight: 750; letter-spacing: -.02em; margin: 0; color: #0b1220; }
-  .brand-text p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 999px;
-    background: rgba(255, 255, 255, .78); border: 1px solid rgba(226, 232, 240, .95);
-    font-size: 12px; color: var(--ink-2); box-shadow: 0 2px 8px rgba(15, 23, 42, .04);
-    backdrop-filter: blur(10px); white-space: nowrap;
-  }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; display: inline-block; flex: 0 0 auto; transition: background .2s; }
-  .dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(16, 185, 129, .14); }
-  .dot.bad { background: var(--red); box-shadow: 0 0 0 3px rgba(225, 29, 72, .12); }
-  .dot.warn { background: var(--amber); box-shadow: 0 0 0 3px rgba(245, 158, 11, .15); }
+  button, input, select { font-family: inherit; }
 
-  .stack { display: flex; flex-direction: column; gap: 18px; }
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
 
-  /* ---------- 主控台 Hero ---------- */
-  .hero {
-    position: relative; overflow: hidden; color: #fff; border-radius: 28px; padding: 26px 28px 24px;
-    background:
-      radial-gradient(620px 320px at 100% -10%, rgba(59, 130, 246, .42), transparent 62%),
-      radial-gradient(520px 300px at -4% 105%, rgba(16, 185, 129, .24), transparent 62%),
-      linear-gradient(132deg, #0a1120 0%, #0f1b30 52%, #13233f 100%);
-    box-shadow: var(--shadow-lg);
-    border: 1px solid rgba(255, 255, 255, .08);
+  /* ---- SVG icon helpers ---- */
+  .svg-sprite {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
   }
-  .hero::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none;
-    background-image:
-      linear-gradient(rgba(255, 255, 255, .028) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, .028) 1px, transparent 1px);
-    background-size: 34px 34px;
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .8), transparent 86%);
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .8), transparent 86%);
+
+  .ico {
+    width: 18px;
+    height: 18px;
+    display: block;
+    flex: 0 0 auto;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
-  .hero > * { position: relative; z-index: 1; }
-  .hero-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center; }
-  .ring {
-    width: 58px; height: 58px; border-radius: 19px; display: grid; place-items: center; font-size: 25px; flex: 0 0 auto;
-    background: rgba(255, 255, 255, .09); border: 1px solid rgba(255, 255, 255, .14);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
-  }
-  .ring.rec { background: rgba(225, 29, 72, .24); border-color: rgba(251, 113, 133, .5); animation: pulseRing 1.7s infinite; }
-  .ring.export { background: rgba(37, 99, 235, .28); border-color: rgba(147, 197, 253, .5); }
-  @keyframes pulseRing {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, .35), inset 0 1px 0 rgba(255, 255, 255, .12); }
-    50% { box-shadow: 0 0 0 10px rgba(225, 29, 72, 0), inset 0 1px 0 rgba(255, 255, 255, .12); }
-  }
-  .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: .16em; color: rgba(255, 255, 255, .46); margin-bottom: 4px; }
-  .hero-title { font-size: 29px; line-height: 1.16; font-weight: 750; letter-spacing: -.02em; }
-  .hero-sub { margin-top: 5px; font-size: 13px; color: rgba(255, 255, 255, .62); line-height: 1.5; }
-  .rec-line {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 9px; row-gap: 2px; align-items: center;
-    min-width: 220px; max-width: 300px; padding: 11px 14px; border-radius: 15px; margin: 0;
-    background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .12);
+  .ico-14 { width: 14px; height: 14px; }
+  .ico-16 { width: 16px; height: 16px; }
+  .ico-18 { width: 18px; height: 18px; }
+  .ico-20 { width: 20px; height: 20px; }
+  .ico-22 { width: 22px; height: 22px; }
+
+  .spin { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---- Layout Shell ---- */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
     backdrop-filter: blur(12px);
-  }
-  .rec-line.on { background: rgba(225, 29, 72, .18); border-color: rgba(251, 113, 133, .46); }
-  .rec-line .dot { width: 9px; height: 9px; background: rgba(255, 255, 255, .4); }
-  .rec-line.on .dot, .rec-line .dot.rec { background: #fb7185; box-shadow: 0 0 0 4px rgba(251, 113, 133, .16); animation: pulse 1.4s infinite; }
-  .rec-main { font-size: 12.5px; font-weight: 650; color: rgba(255, 255, 255, .9); white-space: nowrap; }
-  .rec-line.on .rec-main { color: #ffe4e6; }
-  .rec-detail { grid-column: 2; font-size: 11.5px; color: rgba(255, 255, 255, .52); line-height: 1.4; }
-  .rec-line.on .rec-detail { color: rgba(255, 228, 230, .7); }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .28; } }
-
-  .hero-actions { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 22px; }
-  .action-btn {
-    appearance: none; border: 0; border-radius: 18px; padding: 19px 22px; min-height: 66px;
-    font: inherit; font-size: 19px; font-weight: 750; letter-spacing: .01em; color: #fff; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 11px;
-    transition: transform .14s ease, box-shadow .2s ease, opacity .18s ease, filter .18s ease;
-  }
-  .action-btn::before { font-size: .78em; line-height: 1; opacity: .92; }
-  #btn-exam-start::before { content: "▶"; }
-  #btn-exam-stop::before { content: "■"; }
-  .action-btn.start {
-    background: linear-gradient(135deg, #22c55e 0%, #10b981 45%, #059669 100%);
-    box-shadow: 0 14px 30px rgba(16, 185, 129, .32), inset 0 1px 0 rgba(255, 255, 255, .24);
-  }
-  .action-btn.stop {
-    background: linear-gradient(135deg, #fb7185 0%, #f43f5e 40%, #e11d48 100%);
-    box-shadow: 0 14px 30px rgba(225, 29, 72, .28), inset 0 1px 0 rgba(255, 255, 255, .2);
-  }
-  .action-btn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.04); }
-  .action-btn:active:not(:disabled) { transform: translateY(0) scale(.992); }
-  .action-btn:disabled {
-    opacity: .32; cursor: not-allowed; box-shadow: none; filter: saturate(.35);
-    background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .10);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
   }
 
-  .manual-panel {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; margin-top: 16px;
-    padding: 15px 17px; border-radius: 18px; background: rgba(255, 255, 255, .055);
-    border: 1px solid rgba(255, 255, 255, .10); backdrop-filter: blur(10px);
+  .topbar-inner {
+    max-width: 1240px;
+    margin: 0 auto;
+    min-height: 64px;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
   }
-  .manual-info { min-width: 0; }
-  .manual-info .mt { font-size: 14.5px; font-weight: 700; color: rgba(255, 255, 255, .94); margin-bottom: 3px; }
-  .manual-info .mt.rec { color: #fda4af; }
-  .manual-info .ms { font-size: 12.5px; color: rgba(255, 255, 255, .58); line-height: 1.55; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .manual-btns { display: flex; gap: 10px; }
-  .mini-btn {
-    appearance: none; border-radius: 13px; padding: 12px 17px; min-height: 46px; font: inherit; font-size: 13.5px; font-weight: 700;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
-    transition: transform .14s, filter .18s, opacity .18s, background .18s;
-  }
-  .mini-btn::before { font-size: .7em; }
-  #btn-manual-start { color: #fff; border: 1px solid rgba(253, 186, 116, .35); background: linear-gradient(135deg, #f59e0b, #ea580c); box-shadow: 0 8px 20px rgba(234, 88, 12, .24); }
-  #btn-manual-start::before { content: "●"; }
-  #btn-manual-stop { color: #fecdd3; border: 1px solid rgba(251, 113, 133, .42); background: rgba(225, 29, 72, .18); }
-  #btn-manual-stop::before { content: "■"; }
-  .mini-btn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.06); }
-  .mini-btn:disabled { opacity: .32; cursor: not-allowed; box-shadow: none; filter: saturate(.4); }
-  .hero-hint { margin: 13px 2px 0; font-size: 11.5px; color: rgba(255, 255, 255, .42); line-height: 1.55; }
 
-  /* ---------- 卡片与栅格 ---------- */
-  .card {
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     min-width: 0;
-    background: rgba(255, 255, 255, .94); border: 1px solid rgba(226, 232, 240, .92); border-radius: 24px;
-    padding: 22px 24px; box-shadow: var(--shadow-sm);
-  }
-  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 15px; }
-  .kicker { display: block; font-size: 10px; font-weight: 750; letter-spacing: .14em; color: var(--faint); text-transform: uppercase; margin-bottom: 4px; }
-  .card h2 { font-size: 17.5px; font-weight: 750; letter-spacing: -.015em; margin: 0; color: #0b1220; display: flex; align-items: baseline; gap: 8px; }
-  .card h2 .hint { font-weight: 500; font-size: 12px; }
-  .dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(310px, .85fr); gap: 18px; align-items: stretch; }
-  .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-  .kv-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 16px; }
-  .subcard { min-width: 0; background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 18px; padding: 17px 18px; }
-  .subcard h3 { margin: 0 0 11px; font-size: 12.5px; font-weight: 750; letter-spacing: .03em; color: var(--muted); }
-  /* ---------- 告警 / 恢复 / 自检 / 更新 ---------- */
-  .alert-banner { display: none; flex-direction: column; gap: 8px; margin-bottom: 16px; }
-  .alert-banner.show { display: flex; }
-  .alert-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px 15px; border-radius: 15px; font-size: 13.5px; font-weight: 600; border: 1px solid transparent; }
-  .alert-item.bad { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
-  .alert-item.warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
-  .alert-item .ad { font-weight: 400; opacity: .82; margin-left: 4px; }
-
-  .big-timer { font-size: 38px; font-weight: 800; letter-spacing: .02em; color: #fff; font-variant-numeric: tabular-nums; line-height: 1.1; margin-top: 12px; display: none; }
-  .big-timer.show { display: block; }
-  .big-timer small { font-size: 13px; font-weight: 500; color: rgba(255,255,255,.58); margin-left: 10px; letter-spacing: 0; }
-
-  .modal-backdrop { position: fixed; inset: 0; z-index: 220; background: rgba(2,6,23,.62); backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center; padding: 22px; }
-  .modal-backdrop.show { display: flex; }
-  .modal-card { width: min(520px, 100%); background: #fff; border-radius: 24px; padding: 26px 26px 22px; box-shadow: 0 30px 80px rgba(2,6,23,.35); }
-  .modal-card h2 { margin: 0 0 8px; font-size: 21px; color: #0b1220; }
-  .modal-card p { margin: 0 0 12px; color: var(--ink-2); font-size: 13.5px; line-height: 1.65; }
-  .modal-card .recovery-meta { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 12px; padding: 10px 13px; font-size: 12.5px; margin: 12px 0 16px; line-height: 1.6; }
-  .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
-  .modal-actions .btn { padding: 12px 14px; font-size: 14px; justify-content: center; }
-
-  .selfcheck-card .sc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-  .sc-pill { font-size: 11.5px; font-weight: 700; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
-  .sc-pill.pass { background: #dcfce7; color: #15803d; }
-  .sc-pill.warn { background: #fef3c7; color: #b45309; }
-  .sc-pill.fail { background: #ffe4e6; color: #be123c; }
-  .sc-pill.idle { background: #eef2f7; color: var(--muted); }
-  .sc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
-  .sc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
-  .sc-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 13px; background: var(--surface-2); border: 1px solid var(--line-soft); font-size: 12.5px; }
-  .sc-item .ico { width: 22px; height: 22px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 800; flex: 0 0 auto; }
-  .sc-item.pass .ico { background: #dcfce7; color: #15803d; }
-  .sc-item.warn .ico { background: #fef3c7; color: #b45309; }
-  .sc-item.fail .ico { background: #ffe4e6; color: #be123c; }
-  .sc-item .ttl { font-weight: 700; color: var(--ink); }
-  .sc-item .dt { color: var(--muted); font-size: 11.5px; line-height: 1.5; margin-top: 2px; word-break: break-word; }
-  .sc-item .adv { color: #b45309; font-size: 11.5px; margin-top: 3px; line-height: 1.45; }
-  .audio-meter { height: 9px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin: 8px 0 4px; position: relative; }
-  .audio-meter > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #34d399, #f59e0b, #e11d48); border-radius: 999px; transition: width .35s; }
-  .audio-meter-row { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
-  .test-record-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 14px; background: var(--surface-2); }
-  .test-record-box video { width: 100%; max-height: 260px; border-radius: 11px; background: #020617; margin-top: 10px; display: none; }
-  .test-record-box .btn { margin-top: 4px; }
-  .test-record-box .status { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
-
-  .update-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
-  .update-kv { background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 13px; padding: 10px 12px; min-width: 0; }
-  .update-kv b { display: block; font-size: 11px; color: var(--muted); font-weight: 650; margin-bottom: 3px; letter-spacing: .02em; }
-  .update-kv span { font-size: 12.5px; color: var(--ink-2); font-weight: 600; word-break: break-word; }
-
-  @media (max-width: 1040px) {
-    .dashboard, .grid-2, .kv-grid { grid-template-columns: minmax(0, 1fr); }
   }
 
-  /* ---------- 实时画面 ---------- */
-  .preview {
-    position: relative; background: #04070d; border-radius: 18px; overflow: hidden; aspect-ratio: 16 / 9;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06), 0 12px 30px rgba(2, 6, 23, .18);
-  }
-  .preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .preview .empty {
-    position: absolute; color: rgba(255, 255, 255, .38); font-size: 13px; letter-spacing: .02em;
-    padding: 10px 16px; border-radius: 999px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .07);
-  }
-  .live {
-    position: absolute; right: 12px; top: 12px; display: inline-flex; align-items: center; gap: 6px;
-    background: rgba(2, 6, 23, .62); border: 1px solid rgba(255, 255, 255, .14); color: rgba(255, 255, 255, .8);
-    font-size: 11px; font-weight: 650; letter-spacing: .05em; padding: 5px 11px; border-radius: 999px; backdrop-filter: blur(12px);
-  }
-  .live i { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; display: inline-block; }
-  .live.on { background: rgba(190, 18, 60, .82); border-color: rgba(255, 255, 255, .22); color: #fff; }
-  .live.on i { background: #fff; animation: pulse 1.4s infinite; }
-  .preview .badge { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
-  .preview .badge span {
-    background: rgba(2, 6, 23, .66); border: 1px solid rgba(255, 255, 255, .12); color: rgba(255, 255, 255, .86);
-    font-size: 11px; padding: 5px 10px; border-radius: 999px; backdrop-filter: blur(12px); font-variant-numeric: tabular-nums;
+  .brand-badge {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
   }
 
-  /* ---------- 考生段 ---------- */
-  .segments-card { display: flex; flex-direction: column; }
-  .segs { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; padding: 2px 3px 2px 1px; flex: 1; }
+  .brand-text h1 {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin: 0;
+    line-height: 1.25;
+  }
+
+  .brand-text .sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.25;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .chip-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .chip {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chip .ico { color: var(--text-secondary); }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex: 0 0 auto;
+  }
+  .dot.ok { background: var(--success); }
+  .dot.bad { background: var(--danger); }
+  .dot.warn { background: var(--warning); }
+
+  .divider-v {
+    width: 1px;
+    height: 22px;
+    background: var(--border);
+    flex: 0 0 auto;
+  }
+
+  /* Theme Segmented Switch */
+  .theme-switch {
+    height: 36px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-grid;
+    grid-template-columns: repeat(3, 30px);
+    gap: 2px;
+    align-items: center;
+  }
+
+  .theme-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+  }
+
+  .theme-btn:hover { color: var(--text); }
+  .theme-btn.active {
+    background: var(--surface);
+    color: var(--accent);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .nav-link-btn {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+  .nav-link-btn:hover {
+    background: var(--surface-2);
+    border-color: var(--border-strong);
+  }
+
+  .wrap {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 18px 20px 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* ---- Card ---- */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    min-width: 0;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    min-height: 32px;
+  }
+
+  .card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    margin: 0;
+    line-height: 1.2;
+    min-width: 0;
+  }
+
+  .card-title-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  .card-title-sub {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* ---- Persistent Exam Control Bar ---- */
+  .control-card {
+    padding: 18px 20px;
+    box-shadow: var(--shadow-md);
+  }
+
+  .control-grid {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .exam-status {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+    flex: 1 1 340px;
+  }
+
+  .status-ring {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+  }
+
+  .status-ring.rec {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+    color: var(--danger);
+    animation: pulseRing 1.7s infinite;
+  }
+
+  .status-ring.prep, .status-ring.export {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    color: var(--accent);
+  }
+
+  @keyframes pulseRing {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+    50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+  }
+
+  .exam-copy { min-width: 0; flex: 1; }
+  .exam-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .exam-title {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+  .exam-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+  }
+  .exam-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .exam-btns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(156px, 1fr));
+    gap: 10px;
+    flex: 0 0 auto;
+  }
+
+  .btn-exam {
+    height: 50px;
+    padding: 0 22px;
+    border: none;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    color: #fff;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    white-space: nowrap;
+    transition: transform 0.12s, background-color 0.15s, opacity 0.15s;
+  }
+  .btn-exam:active:not(:disabled) { transform: scale(0.98); }
+  .btn-exam:disabled { opacity: 0.36; cursor: not-allowed; }
+  .btn-exam.start { background: var(--success); }
+  .btn-exam.start:hover:not(:disabled) { background: var(--success-hover); }
+  .btn-exam.stop { background: var(--danger); }
+  .btn-exam.stop:hover:not(:disabled) { background: var(--danger-hover); }
+
+  .control-foot {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  /* ---- Tabs ---- */
+  .tabs-bar {
+    display: inline-grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+    width: 100%;
+    max-width: 560px;
+  }
+
+  .tab-btn {
+    height: 38px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    white-space: nowrap;
+    position: relative;
+    transition: background-color 0.15s, color 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); background: var(--surface-2); }
+  .tab-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tab-badge {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: 0 0 auto;
+    display: none;
+  }
+  .tab-badge.show { display: inline-block; }
+  .tab-badge.bad { background: var(--danger); }
+  .tab-lock {
+    color: var(--warning-text);
+    display: none;
+  }
+  .tab-lock.show { display: block; }
+
+  .tab-panel { display: none; flex-direction: column; gap: 16px; }
+  .tab-panel.active { display: flex; }
+
+  /* ---- Grids ---- */
+  .monitor-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+    gap: 16px;
+    align-items: stretch;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
+  .two-col > .card {
+    display: flex;
+    flex-direction: column;
+  }
+  .two-col > .card > .form-grid {
+    flex: 1 1 auto;
+  }
+  .form-push-bottom {
+    margin-top: auto;
+    padding-top: 6px;
+  }
+
+  /* ---- Live Preview ---- */
+  .preview-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #090b0f;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .preview-stage img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .preview-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: #9ca3af;
+    font-size: 13.5px;
+    text-align: center;
+    padding: 20px;
+  }
+
+  .preview-empty-ico {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #d1d5db;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .live-pill i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    display: block;
+  }
+  .live-pill.on {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    color: var(--danger-text);
+  }
+  .live-pill.on i {
+    background: var(--danger);
+    animation: blink 1.4s infinite;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.28; } }
+
+  .preview-meta-bar {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .meta-tile {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .meta-tile .ico { color: var(--text-muted); }
+
+  /* ---- Segments ---- */
+  .seg-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .segs {
+    flex: 1 1 auto;
+    max-height: 440px;
+    min-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 2px;
+  }
+
   .seg {
-    display: flex; align-items: center; gap: 12px; padding: 12px 13px; border-radius: 15px;
-    background: var(--surface-2); border: 1px solid var(--line-soft); font-size: 13.5px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
   }
-  .seg.ongoing { background: #fff1f2; border-color: #fecdd3; box-shadow: 0 6px 18px rgba(225, 29, 72, .07); }
-  .seg .no {
-    width: 34px; height: 34px; border-radius: 12px; background: #e2e8f0; color: #475569;
-    display: grid; place-items: center; font-size: 13px; font-weight: 750; flex: 0 0 auto;
+  .seg.ongoing {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
   }
-  .seg.ongoing .no { background: var(--red); color: #fff; box-shadow: 0 4px 10px rgba(225, 29, 72, .25); }
-  .seg .time { flex: 1; min-width: 0; font-weight: 600; color: var(--ink); }
-  .seg .time small { display: block; margin-top: 3px; color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
-  .seg .dur { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 600; }
-  .tag-live { color: #fff; background: var(--red); font-size: 10.5px; font-weight: 650; padding: 2px 7px; border-radius: 999px; margin-left: 6px; vertical-align: 1px; }
-  .none { color: var(--faint); font-size: 13px; padding: 18px 4px; text-align: center; }
 
-  /* ---------- 表单 ---------- */
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
-  .row:last-child { border-bottom: none; }
-  .row > label { font-size: 13.5px; font-weight: 550; color: var(--ink-2); flex: 0 0 auto; }
-  .row > div { min-width: 0; }
-  .hint { font-size: 12px; color: var(--muted); line-height: 1.55; margin-top: 3px; }
-  select, input[type="text"], input[type="password"], input[type="date"] {
-    font: inherit; font-size: 13.5px; color: var(--ink); background: var(--surface-2);
-    border: 1px solid var(--line); border-radius: 11px; padding: 8px 11px; outline: none;
-    max-width: 270px; min-width: 0; transition: border-color .16s, box-shadow .16s, background .16s;
+  .seg-no {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+    color: var(--text);
   }
-  select:hover:not(:disabled), input:hover:not(:disabled) { border-color: #cbd5e1; }
-  select:focus, input:focus { border-color: #93c5fd; background: #fff; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); }
-  select:disabled, input:disabled { opacity: .48; cursor: not-allowed; }
-  input[type="range"] { width: 160px; accent-color: var(--blue); cursor: pointer; }
-  .val { font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 700; min-width: 68px; text-align: right; color: var(--ink-2); }
-  .switch { position: relative; width: 48px; height: 28px; flex: 0 0 auto; display: inline-block; }
+  .seg.ongoing .seg-no {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+  }
+
+  .seg-body { flex: 1; min-width: 0; }
+  .seg-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    line-height: 1.3;
+  }
+  .seg-range {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .seg-dur {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  /* ---- Empty State ---- */
+  .empty-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 28px 16px;
+    border-radius: 12px;
+    border: 1px dashed var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    text-align: center;
+    font-size: 13px;
+  }
+  .empty-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .empty-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .empty-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* ---- Form Grid (Strictly Aligned) ---- */
+  .form-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 108px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    min-height: 38px;
+  }
+
+  .form-row > label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .control-pair {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+  }
+  .control-pair > select,
+  .control-pair > input[type="text"],
+  .control-pair > input[type="date"] {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  select,
+  input[type="text"],
+  input[type="date"] {
+    width: 100%;
+    height: 36px;
+    padding: 0 11px;
+    font-size: 13.5px;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    outline: none;
+    transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+  }
+
+  select:hover:not(:disabled),
+  input[type="text"]:hover:not(:disabled),
+  input[type="date"]:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  select:focus,
+  input[type="text"]:focus,
+  input[type="date"]:focus {
+    background: var(--surface);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+
+  select:disabled,
+  input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .range-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+  }
+  .range-wrap input[type="range"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--accent);
+    height: 6px;
+    cursor: pointer;
+  }
+  .range-val {
+    min-width: 72px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    flex: 0 0 auto;
+  }
+
+  /* Switch */
+  .switch-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+  }
+  .switch-label {
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex: 0 0 auto;
+    display: inline-block;
+  }
   .switch input { opacity: 0; width: 0; height: 0; }
-  .slider { position: absolute; inset: 0; background: #dbe3ed; border-radius: 999px; transition: .22s; cursor: pointer; }
-  .slider:before { content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .22s; box-shadow: 0 1px 4px rgba(15, 23, 42, .22); }
-  .switch input:checked + .slider { background: var(--green); }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: var(--switch-bg);
+    border-radius: 999px;
+    transition: background-color 0.2s;
+    cursor: pointer;
+  }
+  .slider:before {
+    content: "";
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    left: 3px;
+    top: 3px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform 0.2s;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
+  .switch input:checked + .slider { background: var(--success); }
   .switch input:checked + .slider:before { transform: translateX(20px); }
-  .switch input:disabled + .slider { opacity: .4; cursor: not-allowed; }
+  .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+  .switch input:focus-visible + .slider { box-shadow: 0 0 0 3px var(--focus-ring); }
 
+  .field-note {
+    margin: -4px 0 2px 120px;
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  /* ---- Buttons ---- */
   .btn {
-    font: inherit; font-size: 13.5px; font-weight: 650; border: 1px solid transparent; border-radius: 11px; padding: 8px 14px;
-    cursor: pointer; background: #eef2f7; color: var(--ink-2); transition: background .16s, transform .12s, box-shadow .16s, opacity .16s;
+    height: 36px;
+    padding: 0 13px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
   }
-  .btn:hover:not(:disabled) { background: #e2e8f0; transform: translateY(-1px); }
-  .btn:active:not(:disabled) { transform: translateY(0); }
-  .btn:disabled { opacity: .42; cursor: not-allowed; transform: none; }
-  .btn.primary { background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff; box-shadow: 0 6px 16px rgba(37, 99, 235, .24); }
-  .btn.primary:hover:not(:disabled) { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+  .btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+
+  .btn.danger {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+  }
+  .btn.danger:hover:not(:disabled) {
+    background: var(--danger-hover);
+    border-color: var(--danger-hover);
+  }
+
+  .btn.icon-only {
+    width: 36px;
+    padding: 0;
+  }
+  .btn.sm {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+    border-radius: 7px;
+    gap: 5px;
+  }
+  .btn.sm.icon-only { width: 30px; padding: 0; }
   .btn.full { width: 100%; }
-  .btn.small { padding: 7px 12px; font-size: 12.5px; }
-  .btns { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
-  .linkbtn { color: var(--blue-2); text-decoration: none; font-size: 12.5px; font-weight: 650; }
-  .linkbtn:hover { text-decoration: underline; }
+
+  .btn-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .btn-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
   .file-label {
-    display: inline-flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 650;
-    border-radius: 10px; padding: 8px 12px; cursor: pointer; color: var(--blue-2); background: #eff6ff; border: 1px dashed #bfdbfe;
+    cursor: pointer;
+    position: relative;
   }
-  .file-label:hover { background: #dbeafe; }
-  .file-label input { display: none; }
-  .inline { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
-  .inline input[type="text"] { flex: 1; min-width: 120px; max-width: 240px; }
+  .file-label input[type="file"] { display: none; }
 
-  details summary { cursor: pointer; list-style: none; font-size: 14px; font-weight: 650; color: var(--ink-2); display: flex; justify-content: space-between; align-items: center; padding: 3px 0; }
-  details summary::-webkit-details-marker { display: none; }
-  details summary::after { content: "⌄"; color: var(--faint); font-size: 20px; line-height: 1; transition: transform .2s; }
-  details[open] summary::after { transform: rotate(180deg); }
-  details .inner { margin-top: 10px; }
-
-  .files { display: flex; flex-direction: column; gap: 7px; max-height: 330px; overflow: auto; padding-right: 3px; }
-  .file {
-    display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 13px;
-    background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 13px; font-size: 13px;
+  /* ---- Notices / Banners ---- */
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 11px;
+    font-size: 13px;
+    line-height: 1.4;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-secondary);
   }
-  .file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-weight: 550; }
-  .file .meta { color: var(--faint); flex: 0 0 auto; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .banner.warn {
+    background: var(--warning-soft);
+    border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+    color: var(--warning-text);
+  }
+  .banner.info {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: var(--accent);
+  }
+  .banner-hidden { display: none; }
 
-  /* ---------- 考务与批量导出 ---------- */
-  .progress { height: 9px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin: 12px 0 8px; }
-  .progress > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #60a5fa, #2563eb); border-radius: 999px; transition: width .3s ease; }
-  .progress.done > i { background: linear-gradient(90deg, #34d399, #059669); }
-  .progress.failed > i { background: linear-gradient(90deg, #fb7185, #e11d48); }
-  .batch-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .batch-head .lbl { font-size: 14px; font-weight: 750; color: var(--ink); }
-  .batch-head .st { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .bitems { max-height: 240px; overflow: auto; margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 4px; }
-  .bitem { display: flex; align-items: center; gap: 9px; padding: 9px 2px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
-  .bitem:last-child { border-bottom: none; }
-  .bitem .idx { width: 24px; height: 24px; border-radius: 8px; background: #e2e8f0; color: #475569; display: grid; place-items: center; font-size: 11px; font-weight: 750; flex: 0 0 auto; }
-  .bitem .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-weight: 550; }
-  .bitem .nm small { display: block; color: var(--faint); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-  .pill { font-size: 10.5px; font-weight: 650; padding: 3px 8px; border-radius: 999px; flex: 0 0 auto; white-space: nowrap; }
-  .pill.ok { background: #dcfce7; color: #15803d; }
-  .pill.wait { background: #fef3c7; color: #b45309; }
-  .pill.bad { background: #ffe4e6; color: #be123c; }
-  .pill.run { background: #dbeafe; color: #1d4ed8; }
-  .pill.match { background: #eef2f7; color: var(--muted); }
-  .pill.match.ok { background: #dcfce7; color: #15803d; }
+  /* ---- Pills ---- */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+  }
+  .pill.ok { background: var(--success-soft); color: var(--success-text); }
+  .pill.wait { background: var(--warning-soft); color: var(--warning-text); }
+  .pill.bad { background: var(--danger-soft); color: var(--danger-text); }
+  .pill.run { background: var(--accent-soft); color: var(--accent); }
+  .pill.live { background: var(--danger); color: #fff; }
 
-  /* ---------- 账号（预留折叠） ---------- */
-  .account-card { padding: 0; overflow: hidden; background: rgba(255, 255, 255, .72); }
-  .account-card > summary { padding: 19px 24px; }
-  .account-card > summary::after { display: none; }
-  .account-summary-left { display: flex; flex-direction: column; gap: 1px; }
-  .account-title { font-size: 15.5px; font-weight: 750; color: var(--ink); letter-spacing: -.01em; }
-  .reserved-tag { font-size: 11px; font-weight: 650; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
-  .account-body { padding: 0 24px 22px; opacity: .78; }
-  .account-body .subcard { background: var(--surface-2); }
+  /* ---- Batch Section ---- */
+  .batch-panel {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
 
-  /* ---------- Toast / Footer ---------- */
+  .batch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .batch-lbl { font-size: 13.5px; font-weight: 650; }
+  .batch-st { font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+  .progress {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    margin: 10px 0 12px;
+    border: 1px solid var(--border);
+  }
+  .progress > i {
+    display: block;
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+  .progress.done > i { background: var(--success); }
+  .progress.failed > i { background: var(--danger); }
+
+  .zip-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: 8px 0 0;
+    min-height: 16px;
+  }
+
+  .bitems {
+    margin-top: 10px;
+    max-height: 260px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 2px;
+  }
+
+  .bitem {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .bitem-idx {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+  }
+  .bitem-nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .bitem-nm small {
+    display: block;
+    font-weight: 400;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-top: 2px;
+  }
+  .bitem-err { color: var(--danger-text) !important; }
+
+  /* ---- Exported Files List ---- */
+  .files-list {
+    max-height: 300px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 2px;
+  }
+  .file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .file-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .file-ico {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .file-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+  }
+  .file-meta {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* ---- Modal ---- */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: var(--scrim);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+
+  .modal {
+    width: 100%;
+    max-width: 420px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 22px;
+    box-shadow: var(--shadow-lg);
+    animation: modalIn 0.16s ease-out;
+  }
+  @keyframes modalIn {
+    from { opacity: 0; transform: translateY(8px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .modal-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .modal-title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0;
+    line-height: 1.3;
+  }
+  .modal-desc {
+    margin: 6px 0 0;
+    font-size: 13.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .modal-summary {
+    margin: 14px 0 18px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .modal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .modal-actions .btn { height: 40px; }
+
+  /* ---- Toast ---- */
   .toast {
-    position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(16px); z-index: 99;
-    background: rgba(15, 23, 42, .94); color: #fff; padding: 12px 20px; border-radius: 14px;
-    font-size: 13.5px; box-shadow: 0 16px 40px rgba(15, 23, 42, .28); opacity: 0; pointer-events: none;
-    transition: opacity .22s ease, transform .22s ease; max-width: 86vw; text-align: center;
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%) translateY(16px);
+    background: var(--toast-bg);
+    color: var(--toast-fg);
+    padding: 11px 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: var(--shadow-lg);
+    font-size: 13.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 99;
+    max-width: min(92vw, 520px);
+    line-height: 1.35;
   }
-  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-  footer { margin-top: 24px; color: var(--faint); font-size: 11.5px; text-align: center; letter-spacing: .01em; }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+  .toast.success .ico { color: #4ade80; }
+  .toast.error .ico { color: #f87171; }
+  .toast.warn .ico { color: #fbbf24; }
+  .toast.info .ico { color: #60a5fa; }
 
-  ::-webkit-scrollbar { width: 8px; height: 8px; }
-  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
-  ::-webkit-scrollbar-track { background: transparent; }
+  /* ---- Footer ---- */
+  footer {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 0 20px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    text-align: center;
+  }
 
-  @media (max-width: 760px) {
-    .wrap { padding: 18px 14px 48px; }
-    .sc-grid, .update-grid { grid-template-columns: minmax(0, 1fr); }
-    .modal-actions { grid-template-columns: minmax(0, 1fr); }
-    .big-timer { font-size: 31px; }
-    .topbar { padding-bottom: 14px; }
-    .brand-text h1 { font-size: 20px; }
-    .chips { width: 100%; }
-    .chip { flex: 1; justify-content: center; }
-    .hero { padding: 20px; border-radius: 22px; }
-    .hero-top { grid-template-columns: auto minmax(0, 1fr); gap: 13px; }
-    .rec-line { grid-column: 1 / -1; max-width: none; width: 100%; min-width: 0; }
-    .hero-title { font-size: 23px; }
-    .hero-actions { grid-template-columns: 1fr; gap: 10px; margin-top: 18px; }
-    .action-btn { min-height: 58px; font-size: 17px; padding: 15px 18px; }
-    .manual-panel { grid-template-columns: 1fr; gap: 12px; }
-    .manual-btns { display: grid; grid-template-columns: 1fr 1fr; }
-    .card { padding: 18px; border-radius: 20px; }
-    .account-card { padding: 0; }
-    .account-card > summary { padding: 17px 18px; }
-    .account-body { padding: 0 18px 18px; }
-    .row { flex-wrap: wrap; align-items: flex-start; }
-    .row > label { min-width: 88px; }
-    .row > div { flex: 1 1 160px; max-width: 100%; }
-    select, input[type="text"], input[type="password"] { max-width: 100%; flex: 1 1 120px; min-width: 0; width: 100%; }
-    .inline { max-width: 100%; }
-    .inline input[type="text"] { max-width: 100%; }
+  /* ---- Responsive ---- */
+  @media (max-width: 980px) {
+    .monitor-grid, .two-col { grid-template-columns: 1fr; }
+    .segs { max-height: 300px; min-height: 160px; }
+  }
+
+  @media (max-width: 720px) {
+    .topbar-inner { padding: 10px 14px; }
+    .wrap { padding: 14px 14px 36px; }
+    .divider-v { display: none; }
+    .exam-btns { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tabs-bar { max-width: none; }
+    .tab-btn { font-size: 12.5px; padding: 0 8px; gap: 6px; }
+    .preview-meta-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .form-row { grid-template-columns: 1fr; gap: 6px; }
+    .field-note { margin-left: 0; }
+    .btn-grid-3 { grid-template-columns: 1fr; }
+    .file-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    .file-right { justify-content: space-between; }
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="topbar">
+
+<!-- Inline SVG Sprite (Lucide-style 24x24 uniform stroke icons) -->
+<svg class="svg-sprite" aria-hidden="true">
+  <defs>
+    <symbol id="i-video" viewBox="0 0 24 24"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></symbol>
+    <symbol id="i-check-square" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+    <symbol id="i-square" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></symbol>
+    <symbol id="i-vol-on" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+    <symbol id="i-vol-off" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></symbol>
+    <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+    <symbol id="i-building" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></symbol>
+    <symbol id="i-file-video" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 11 5 3-5 3v-6Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-alert-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></symbol>
+    <symbol id="i-alert-triangle" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  </defs>
+</svg>
+
+<!-- Sticky Header -->
+<header class="topbar">
+  <div class="topbar-inner">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none">
-          <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h7A2.5 2.5 0 0 1 16 7.5v.6l3.1-1.8A1 1 0 0 1 21 7.13v9.74a1 1 0 0 1-1.9.63L16 15.9v.6a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 4 16.5z" fill="currentColor"/>
-        </svg>
+      <div class="brand-badge">
+        <svg class="ico ico-20"><use href="#i-video"/></svg>
       </div>
       <div class="brand-text">
-        <h1>考试录像</h1>
-        <p>音乐学院 · 无人值守考试录制系统</p>
+        <h1>考试录像控制台</h1>
+        <div class="sub">音乐学院无人值守录播 · Frigate</div>
       </div>
     </div>
-    <div class="chips">
-      <div class="chip"><span class="dot" id="dot-frigate"></span><span id="txt-frigate">Frigate</span></div>
-      <div class="chip"><span class="dot" id="dot-capture"></span><span id="txt-capture">采集</span></div>
-      <div class="chip"><span class="dot" id="dot-disk"></span><span id="txt-disk">存储</span></div>
+
+    <div class="topbar-right">
+      <div class="chip-group">
+        <div class="chip" title="Frigate 服务状态">
+          <svg class="ico ico-16"><use href="#i-server"/></svg>
+          <span class="dot" id="dot-frigate"></span>
+          <span id="txt-frigate">Frigate</span>
+        </div>
+        <div class="chip" title="摄像头采集状态">
+          <svg class="ico ico-16"><use href="#i-radio"/></svg>
+          <span class="dot" id="dot-capture"></span>
+          <span id="txt-capture">采集</span>
+        </div>
+        <div class="chip" title="导出磁盘剩余空间">
+          <svg class="ico ico-16"><use href="#i-drive"/></svg>
+          <span class="dot" id="dot-disk"></span>
+          <span id="txt-disk">存储</span>
+        </div>
+      </div>
+
+      <div class="divider-v"></div>
+
+      <div class="theme-switch" role="group" aria-label="外观模式切换">
+        <button class="theme-btn" type="button" data-theme-set="light" title="浅色模式" aria-label="浅色模式">
+          <svg class="ico ico-16"><use href="#i-sun"/></svg>
+        </button>
+        <button class="theme-btn" type="button" data-theme-set="dark" title="深色模式" aria-label="深色模式">
+          <svg class="ico ico-16"><use href="#i-moon"/></svg>
+        </button>
+        <button class="theme-btn" type="button" data-theme-set="auto" title="跟随系统" aria-label="跟随系统">
+          <svg class="ico ico-16"><use href="#i-monitor"/></svg>
+        </button>
+      </div>
+
+      <a class="nav-link-btn" href="/review">
+        <svg class="ico ico-16"><use href="#i-check-square"/></svg>
+        <span>人工校对</span>
+      </a>
     </div>
-  </header>
+  </div>
+</header>
 
-  <main class="stack">
-    <!-- 实时告警 -->
-    <div class="alert-banner" id="alert-banner" role="alert"></div>
-
-    <!-- 考试控制 -->
-    <section class="hero" aria-label="考试控制">
-      <div class="hero-top">
-        <div class="ring" id="exam-ring">🎓</div>
-        <div>
-          <div class="eyebrow">EXAM CONSOLE</div>
-          <div class="hero-title" id="exam-title">未开始考试</div>
-          <div class="hero-sub" id="exam-sub">准备好后点击「开始考试」，整场连续录制并自动按考生分段。</div>
+<main class="wrap">
+  <!-- Persistent Exam Control Bar -->
+  <section class="card control-card" aria-label="考试主控制">
+    <div class="control-grid">
+      <div class="exam-status">
+        <div class="status-ring" id="exam-ring">
+          <svg class="ico ico-22" id="exam-ring-ico"><use href="#i-video"/></svg>
         </div>
-        <div class="rec-line" id="rec-line">
-          <span class="dot" id="dot-rec"></span>
-          <span class="rec-main" id="rec-status-text">Frigate 录像：已停止</span>
-          <span class="rec-detail" id="rec-detail"></span>
-        </div>
-      </div>
-      <div class="big-timer" id="big-timer">00:00<small>本场已录</small></div>
-      <div class="hero-actions">
-        <button class="action-btn start" id="btn-exam-start" onclick="startExam()">开始考试</button>
-        <button class="action-btn stop" id="btn-exam-stop" onclick="stopExam()">停止考试</button>
-      </div>
-      <div class="manual-panel">
-        <div class="manual-info">
-          <div class="mt" id="manual-title">手动录制片段</div>
-          <div class="ms" id="manual-status">开始考试后可用：点「开始录制」截取当前录像的一段，点「停止录制」后自动导出到导出目录下的 manual 文件夹。</div>
-        </div>
-        <div class="manual-btns">
-          <button class="mini-btn" id="btn-manual-start" onclick="startManualRecord()" disabled>开始录制</button>
-          <button class="mini-btn" id="btn-manual-stop" onclick="stopManualRecord()" disabled>停止录制</button>
-        </div>
-      </div>
-      <p class="hero-hint">点「开始考试」后连续录制到点「停止考试」；考生上台自动开始一段、下台自动结束该段，无需中途操作。</p>
-    </section>
-
-    <!-- 考前自检向导 -->
-    <section class="card selfcheck-card" id="selfcheck-card">
-      <div class="sc-head">
-        <div>
-          <span class="kicker">PRE-EXAM CHECK</span>
-          <h2 style="margin:2px 0 0;font-size:18px">考前自检向导 <span class="sc-pill idle" id="sc-pill">未检查</span></h2>
-        </div>
-        <div class="sc-actions">
-          <button class="btn primary" id="btn-selfcheck" onclick="runSelfcheck()">开始自检</button>
-          <button class="btn" id="btn-test-record" onclick="testRecord()" disabled>试录 10 秒并回放</button>
-        </div>
-      </div>
-      <div class="hint" id="sc-summary" style="margin-top:8px">开始考试前建议先自检：逐项检查摄像头画面、麦克风、磁盘、采集/Frigate/mediamtx、本机时间与考场区域，并可试录 10 秒确认音画。</div>
-      <div class="sc-grid" id="sc-grid" style="display:none"></div>
-      <div class="audio-meter-row" id="sc-audio-row" style="display:none">
-        <span>麦克风电平</span>
-        <div class="audio-meter" style="flex:1"><i id="sc-audio-bar"></i></div>
-        <span id="sc-audio-text" style="min-width:120px;text-align:right">–</span>
-      </div>
-      <div class="test-record-box" id="test-record-box" style="display:none">
-        <div style="font-weight:700;font-size:13px">试录回放（10 秒）</div>
-        <div class="status" id="sc-test-status">尚未试录</div>
-        <video id="sc-video" controls playsinline preload="metadata"></video>
-      </div>
-    </section>
-
-    <div class="dashboard">
-      <!-- 实时画面 -->
-      <section class="card preview-card">
-        <div class="card-head">
-          <div><span class="kicker">LIVE PREVIEW</span><h2>实时画面</h2></div>
-        </div>
-        <div class="preview">
-          <img id="preview-img" alt="" style="display:none">
-          <div class="empty" id="preview-empty">等待画面</div>
-          <div class="live" id="live-badge"><i></i><span id="live-text">离线</span></div>
-          <div class="badge"><span id="badge-res">–</span><span id="badge-fps">–</span><span id="badge-br">–</span><span id="badge-audio">–</span></div>
-        </div>
-      </section>
-
-      <!-- 考生段 -->
-      <section class="card segments-card">
-        <div class="card-head">
-          <div><span class="kicker">CANDIDATES</span><h2>考生段 <span class="hint" id="seg-count"></span></h2></div>
-        </div>
-        <div class="segs" id="segs"><div class="none">还没有考生上场</div></div>
-      </section>
-    </div>
-
-    <div class="grid-2">
-      <!-- 摄像头 & 导出目录 -->
-      <section class="card">
-        <div class="card-head">
-          <div><span class="kicker">DEVICE & OUTPUT</span><h2>摄像头与导出</h2></div>
-        </div>
-        <div class="row">
-          <label>摄像头</label>
-          <div class="inline">
-            <select id="sel-camera" onchange="onCameraChange()"></select>
-            <button class="btn small" id="btn-refresh-cam" onclick="refreshCameras()">重新识别</button>
-          </div>
-        </div>
-        <div class="row">
-          <label>导出文件夹</label>
-          <div class="inline" style="flex:1">
-            <input type="text" id="inp-dir" style="flex:1; min-width:180px; max-width:290px">
-            <button class="btn small" type="button" id="btn-pick-dir" onclick="pickFolder(this,'inp-dir','选择导出文件夹',true)">选择文件夹…</button>
-          </div>
-        </div>
-        <div class="btns">
-          <button class="btn primary" id="btn-save-dir" onclick="saveDir()">保存导出路径</button>
-          <button class="btn" onclick="openFolder()">打开导出文件夹</button>
-        </div>
-
-        <details style="margin-top:16px; border-top:1px solid var(--line-soft); padding-top:13px">
-          <summary>拍摄设置（分辨率 / 帧率 / 码率 / 录音）</summary>
-          <div class="inner">
-            <div class="row">
-              <label>分辨率</label>
-              <select id="sel-res" onchange="onResChange()"></select>
-            </div>
-            <div class="row">
-              <label>帧率</label>
-              <select id="sel-fps"></select>
-            </div>
-            <div class="row">
-              <label>录像码率</label>
-              <div style="display:flex;align-items:center;gap:8px">
-                <input type="range" id="rng-br" min="2" max="30" step="1" value="8" oninput="onBrInput()">
-                <span class="val" id="val-br">8 Mbps</span>
-              </div>
-            </div>
-            <div class="row">
-              <label>录音</label>
-              <label class="switch"><input type="checkbox" id="chk-audio" checked><span class="slider"></span></label>
-            </div>
-            <div class="row">
-              <label>麦克风</label>
-              <select id="sel-audio"></select>
-            </div>
-            <div class="btns">
-              <button class="btn primary full" id="btn-apply" onclick="applySettings()">应用拍摄设置</button>
-            </div>
-            <div class="hint" style="margin-top:8px">修改拍摄设置会重启采集，请在考试开始前调整好。</div>
-          </div>
-        </details>
-      </section>
-
-      <!-- 已保存的录像 -->
-      <section class="card">
-        <div class="card-head">
-          <div><span class="kicker">ARCHIVE</span><h2>已保存的录像</h2></div>
-          <button class="btn small" onclick="loadExports()">刷新列表</button>
-        </div>
-        <div class="files" id="files"><div class="none">还没有保存的录像</div></div>
-      </section>
-    </div>
-
-    <!-- 考务与批量导出 -->
-    <section class="card">
-      <div class="card-head">
-        <div><span class="kicker">EXAM ADMIN</span><h2>考务与批量导出</h2></div>
-      </div>
-      <div class="kv-grid">
-        <div class="subcard">
-          <h3>考务信息</h3>
-          <div class="row">
-            <label>考场</label>
-            <input type="text" id="meta-room" placeholder="如 A101" style="max-width:180px">
-          </div>
-          <div class="row">
-            <label>场次</label>
-            <input type="text" id="meta-session" placeholder="如 上午 / 第1场" style="max-width:180px">
-          </div>
-          <div class="row">
-            <label>考序表（CSV）</label>
-            <div class="inline">
-              <label class="file-label">选择考序表 CSV<input type="file" id="file-roster" accept=".csv,text/csv" onchange="uploadRoster(this)"></label>
-              <a class="linkbtn" href="/api/roster/template" download>下载模板</a>
-            </div>
-          </div>
-          <div class="hint" id="roster-status">未载入考序表（不载入时导出文件会落到「待定_xx」）</div>
-          <div class="row" style="margin-top:8px">
-            <label>手动素材文件夹</label>
-            <div class="inline">
-              <input type="text" id="inp-manual" placeholder="存手动录制视频的文件夹" style="width:170px">
-              <button class="btn small" type="button" id="btn-pick-manual" onclick="pickFolder(this,'inp-manual','选择手动素材文件夹',false)">选择文件夹…</button>
-              <button class="btn small" id="btn-scan-manual" onclick="scanManual()">扫描</button>
-            </div>
-          </div>
-          <div class="hint" id="manual-assets-status">未扫描手动素材</div>
-        </div>
-
-        <div class="subcard">
-          <h3>批量导出</h3>
-          <div class="inline" style="margin-bottom:8px">
-            <label class="hint" style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:0">
-              <input type="checkbox" id="chk-include-manual" checked style="width:16px;height:16px;accent-color:var(--blue)"> 包含手动录制素材
-            </label>
-          </div>
-          <div class="btns" style="margin-top:0">
-            <button class="btn primary" id="btn-export-session" onclick="exportBatch('session')">导出本场考生录像</button>
-            <span class="inline">
-              <input type="date" id="inp-batch-date">
-              <button class="btn" id="btn-export-day" onclick="exportBatch('day')">导出整天</button>
+        <div class="exam-copy">
+          <div class="exam-title-row">
+            <span class="exam-title" id="exam-title">未开始考试</span>
+            <span class="exam-meta-pill" id="meta-pill-room" style="display:none">
+              <svg class="ico ico-14"><use href="#i-building"/></svg>
+              <span id="meta-pill-room-txt"></span>
+            </span>
+            <span class="exam-meta-pill" id="meta-pill-session" style="display:none">
+              <svg class="ico ico-14"><use href="#i-calendar"/></svg>
+              <span id="meta-pill-session-txt"></span>
             </span>
           </div>
-          <div id="batch-box" style="margin-top:14px">
-            <div class="none">还没有导出批次</div>
+          <div class="exam-sub" id="exam-sub">准备好后点击「开始考试」，整场连续录制并自动按考生分段。</div>
+        </div>
+      </div>
+
+      <div class="exam-btns">
+        <button class="btn-exam start" id="btn-exam-start" type="button" onclick="startExam()">
+          <svg class="ico ico-20"><use href="#i-play"/></svg>
+          <span>开始考试</span>
+        </button>
+        <button class="btn-exam stop" id="btn-exam-stop" type="button" onclick="openStopModal()">
+          <svg class="ico ico-20"><use href="#i-square"/></svg>
+          <span>停止考试</span>
+        </button>
+      </div>
+    </div>
+    <div class="control-foot">
+      <svg class="ico ico-14"><use href="#i-info"/></svg>
+      <span>点击「开始考试」后连续录制至停止；考生进入画面区域自动记段、离开自动结束，无需中途手动操作。</span>
+    </div>
+  </section>
+
+  <!-- Workspace Tabs -->
+  <nav class="tabs-bar" role="tablist" aria-label="功能分区">
+    <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="monitor" onclick="switchTab('monitor')">
+      <svg class="ico ico-16"><use href="#i-monitor"/></svg>
+      <span>考试监控</span>
+    </button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="export" onclick="switchTab('export')">
+      <svg class="ico ico-16"><use href="#i-layers"/></svg>
+      <span>考务导出</span>
+      <span class="tab-badge" id="tab-badge-batch"></span>
+    </button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="settings" onclick="switchTab('settings')">
+      <svg class="ico ico-16"><use href="#i-sliders"/></svg>
+      <span>设备设置</span>
+      <svg class="ico ico-14 tab-lock" id="tab-lock-settings" title="考试进行中已锁定"><use href="#i-lock"/></svg>
+    </button>
+  </nav>
+
+  <!-- Tab 1: Monitor -->
+  <section class="tab-panel active" id="panel-monitor" role="tabpanel">
+    <div class="monitor-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-camera"/></svg></span>
+            <span>实时画面</span>
+          </h2>
+          <span class="live-pill" id="live-badge"><i></i><span id="live-text">离线</span></span>
+        </div>
+
+        <div class="preview-stage">
+          <img id="preview-img" alt="考场实时画面" style="display:none">
+          <div class="preview-empty" id="preview-empty">
+            <div class="preview-empty-ico"><svg class="ico ico-22"><use href="#i-video"/></svg></div>
+            <span id="preview-empty-txt">等待画面</span>
           </div>
-          <div class="btns" style="margin-top:12px">
-            <a class="btn" href="/report" target="_blank" rel="noopener">打开考试报告页</a>
-            <button class="btn" id="btn-report-export" onclick="exportReport()">保存考试报告</button>
+        </div>
+
+        <div class="preview-meta-bar">
+          <div class="meta-tile" title="分辨率">
+            <svg class="ico ico-14"><use href="#i-maximize"/></svg>
+            <span id="badge-res">–</span>
+          </div>
+          <div class="meta-tile" title="帧率">
+            <svg class="ico ico-14"><use href="#i-activity"/></svg>
+            <span id="badge-fps">–</span>
+          </div>
+          <div class="meta-tile" title="录像码率">
+            <svg class="ico ico-14"><use href="#i-gauge"/></svg>
+            <span id="badge-br">–</span>
+          </div>
+          <div class="meta-tile" title="音频状态">
+            <svg class="ico ico-14" id="badge-audio-ico"><use href="#i-vol-on"/></svg>
+            <span id="badge-audio">–</span>
           </div>
         </div>
       </div>
-    </section>
 
-    <!-- 系统更新与报告 -->
-    <section class="card update-card" id="update-card">
+      <div class="card seg-card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-users"/></svg></span>
+            <span>考生段</span>
+            <span class="card-title-sub" id="seg-count">0 段</span>
+          </h2>
+        </div>
+        <div class="segs" id="segs">
+          <div class="empty-box">
+            <div class="empty-ico"><svg class="ico ico-20"><use href="#i-users"/></svg></div>
+            <div class="empty-title">还没有考生上场</div>
+            <div class="empty-desc">开始考试后，考生进入画面区域将自动分段</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: Exam Metadata & Batch Export -->
+  <section class="tab-panel" id="panel-export" role="tabpanel">
+    <div class="two-col">
+      <!-- Metadata -->
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-building"/></svg></span>
+            <span>考务信息</span>
+          </h2>
+          <span class="card-title-sub" id="meta-save-hint" style="display:none">已保存</span>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="meta-room">考场</label>
+            <input type="text" id="meta-room" placeholder="如 A101">
+          </div>
+          <div class="form-row">
+            <label for="meta-session">场次</label>
+            <input type="text" id="meta-session" placeholder="如 上午 / 第1场">
+          </div>
+          <div class="form-row">
+            <label>考序表 CSV</label>
+            <div class="btn-grid-2">
+              <label class="btn file-label">
+                <svg class="ico ico-16"><use href="#i-upload"/></svg>
+                <span>选择 CSV</span>
+                <input type="file" id="file-roster" accept=".csv,text/csv" onchange="uploadRoster(this)">
+              </label>
+              <a class="btn" href="/api/roster/template" download>
+                <svg class="ico ico-16"><use href="#i-download"/></svg>
+                <span>下载模板</span>
+              </a>
+            </div>
+          </div>
+          <div class="field-note" id="roster-status">未载入考序表（不载入时导出文件会落到「待定_xx」）</div>
+
+          <div class="form-row">
+            <label for="inp-manual">手动素材目录</label>
+            <div class="control-pair">
+              <input type="text" id="inp-manual" placeholder="存放手动录制视频的文件夹路径">
+              <button class="btn" id="btn-pick-manual" type="button" onclick="pickFolder(this,'inp-manual','选择手动素材文件夹',false)">
+                <svg class="ico ico-16"><use href="#i-folder-open"/></svg>
+                <span>选择文件夹</span>
+              </button>
+              <button class="btn" id="btn-scan-manual" type="button" onclick="scanManual()">
+                <svg class="ico ico-16"><use href="#i-search"/></svg>
+                <span>扫描</span>
+              </button>
+            </div>
+          </div>
+          <div class="field-note" id="manual-status">未扫描手动素材</div>
+        </div>
+      </div>
+
+      <!-- Batch Export -->
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-archive"/></svg></span>
+            <span>批量导出</span>
+          </h2>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="chk-include-manual">包含手动素材</label>
+            <div class="switch-line">
+              <span class="switch-label">将已扫描的手动录像并入批次按序命名</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-include-manual" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>本场导出</label>
+            <button class="btn primary full" id="btn-export-session" type="button" onclick="exportBatch('session')">
+              <svg class="ico ico-16"><use href="#i-download"/></svg>
+              <span>导出本场考生录像</span>
+            </button>
+          </div>
+          <div class="form-row">
+            <label for="inp-batch-date">整天导出</label>
+            <div class="control-pair">
+              <input type="date" id="inp-batch-date">
+              <button class="btn" id="btn-export-day" type="button" onclick="exportBatch('day')">
+                <svg class="ico ico-16"><use href="#i-calendar"/></svg>
+                <span>导出整天</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="batch-panel" id="batch-box">
+          <div class="empty-box">
+            <div class="empty-ico"><svg class="ico ico-20"><use href="#i-inbox"/></svg></div>
+            <div class="empty-title">还没有导出批次</div>
+            <div class="empty-desc">选择「导出本场考生录像」或「导出整天」开始批量处理</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Saved Exports -->
+    <div class="card">
       <div class="card-head">
-        <div>
-          <span class="kicker">SYSTEM & UPDATE</span>
-          <h2>自动更新与系统状态 <span class="sc-pill idle" id="update-pill">检查中</span></h2>
-        </div>
-        <div class="sc-actions" style="margin:0">
-          <button class="btn" id="btn-update-check" onclick="refreshUpdateStatus()">刷新状态</button>
-          <button class="btn primary" id="btn-update-run" onclick="runUpdate()">检查并更新</button>
-          <button class="btn" id="btn-report-export2" onclick="exportReport()">保存考试报告</button>
-          <a class="btn" href="/report" target="_blank" rel="noopener">考试报告页</a>
-        </div>
-      </div>
-      <div class="hint" id="update-summary" style="margin-top:8px">启动时会自动检查 GitHub 最新代码（失败自动回退 Gitee），并补齐 Docker 与 Frigate 镜像；考试进行中不会执行更新。</div>
-      <div class="update-grid" id="update-grid"></div>
-    </section>
-
-    <!-- 账号与考场信息下发（预留） -->
-    <details class="card account-card" id="account-card">
-      <summary>
-        <div class="account-summary-left">
-          <span class="kicker" style="margin-bottom:0">RESERVED MODULE</span>
-          <span class="account-title">账号与考场信息</span>
-        </div>
-        <span class="reserved-tag">预留功能 · 暂未启用</span>
-      </summary>
-      <div class="account-body">
-        <div class="kv-grid">
-          <div class="subcard">
-            <h3>操作员登录</h3>
-            <div class="row">
-              <label>操作员账号</label>
-              <input type="text" id="inp-account-user" placeholder="服务端下发账号" style="max-width:200px" disabled>
-            </div>
-            <div class="row">
-              <label>密码</label>
-              <input type="password" id="inp-account-pass" placeholder="预留，暂未启用" style="max-width:200px" disabled>
-            </div>
-            <div class="btns">
-              <button class="btn" id="btn-account-login" onclick="accountLogin()" disabled>登录（暂未启用）</button>
-            </div>
-            <div class="hint" id="account-status">预留：后续输入操作员账号后，由服务端下发考场信息与人员名单；当前未启用。</div>
-          </div>
-          <div class="subcard">
-            <h3>考场信息与人员名单</h3>
-            <div class="row">
-              <label>考场</label>
-              <input type="text" id="inp-account-room" placeholder="服务端下发/预留" style="max-width:200px" disabled>
-            </div>
-            <div class="row">
-              <label>场次</label>
-              <input type="text" id="inp-account-session" placeholder="服务端下发/预留" style="max-width:200px" disabled>
-            </div>
-            <div class="hint" id="account-roster">未连接服务端（预留接口：/api/account/status、/api/account/login、/api/account/exam-info）</div>
-          </div>
+        <h2 class="card-title">
+          <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-file-video"/></svg></span>
+          <span>已保存的录像</span>
+          <span class="card-title-sub" id="exports-count">0 个文件</span>
+        </h2>
+        <div class="card-actions">
+          <button class="btn" type="button" onclick="openFolder()">
+            <svg class="ico ico-16"><use href="#i-folder-open"/></svg>
+            <span>打开导出目录</span>
+          </button>
+          <button class="btn" type="button" onclick="loadExports()">
+            <svg class="ico ico-16"><use href="#i-refresh"/></svg>
+            <span>刷新</span>
+          </button>
         </div>
       </div>
-    </details>
-  </main>
+      <div class="files-list" id="files">
+        <div class="empty-box">
+          <div class="empty-ico"><svg class="ico ico-20"><use href="#i-file-video"/></svg></div>
+          <div class="empty-title">还没有保存的录像</div>
+          <div class="empty-desc">考试停止或批量导出完成后，文件会显示在这里</div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <footer>本地控制台 127.0.0.1:8899 · 所有操作仅作用于本机考试录像系统</footer>
-</div>
-<div class="modal-backdrop" id="recovery-modal" role="dialog" aria-modal="true">
-  <div class="modal-card">
-    <h2>检测到上次考试异常中断</h2>
-    <p id="recovery-text">系统发现上一场考试未正常结束。请选择「继续本场录制」接着录，或「结束并整理导出」把已经录到的片段收尾。</p>
-    <div class="recovery-meta" id="recovery-meta"></div>
+  <!-- Tab 3: Device & Capture Settings -->
+  <section class="tab-panel" id="panel-settings" role="tabpanel">
+    <div class="banner warn banner-hidden" id="settings-lock-banner">
+      <svg class="ico ico-18"><use href="#i-lock"/></svg>
+      <span>考试正在进行或保存中，为避免重启采集导致中断，拍摄参数已临时锁定。</span>
+    </div>
+
+    <div class="banner info banner-hidden" id="settings-dirty-banner">
+      <svg class="ico ico-18"><use href="#i-info"/></svg>
+      <span>检测到拍摄参数有未应用的修改，请点击右侧「应用拍摄设置」使改动生效。</span>
+    </div>
+
+    <div class="two-col">
+      <!-- Devices & Export Dir -->
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-camera"/></svg></span>
+            <span>设备与存储</span>
+          </h2>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="sel-camera">摄像头</label>
+            <div class="control-pair">
+              <select id="sel-camera" onchange="onCameraChange(); markSettingsDirty();"></select>
+              <button class="btn icon-only" id="btn-refresh-cam" type="button" onclick="refreshCameras()" title="重新识别摄像头与麦克风" aria-label="重新识别摄像头与麦克风">
+                <svg class="ico ico-16"><use href="#i-refresh"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label for="chk-audio">录音开关</label>
+            <div class="switch-line">
+              <span class="switch-label">随视频同步录制音轨（AAC）</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-audio" checked onchange="markSettingsDirty()">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label for="sel-audio">麦克风</label>
+            <select id="sel-audio" onchange="markSettingsDirty()"></select>
+          </div>
+
+          <div class="form-row">
+            <label for="inp-dir">导出文件夹</label>
+            <div class="control-pair">
+              <input type="text" id="inp-dir" placeholder="例如 D:\exam_record_frigate_plugin\exports">
+              <button class="btn" id="btn-pick-dir" type="button" onclick="pickFolder(this,'inp-dir','选择导出文件夹',true)">
+                <svg class="ico ico-16"><use href="#i-folder-open"/></svg>
+                <span>选择文件夹</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-row form-push-bottom">
+            <label></label>
+            <div class="btn-grid-2">
+              <button class="btn primary" id="btn-save-dir" type="button" onclick="saveDir()">
+                <svg class="ico ico-16"><use href="#i-save"/></svg>
+                <span>保存路径</span>
+              </button>
+              <button class="btn" type="button" onclick="openFolder()">
+                <svg class="ico ico-16"><use href="#i-folder-open"/></svg>
+                <span>打开文件夹</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Encoding -->
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">
+            <span class="card-title-icon"><svg class="ico ico-16"><use href="#i-sliders"/></svg></span>
+            <span>编码与画质</span>
+          </h2>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="sel-res">分辨率</label>
+            <select id="sel-res" onchange="onResChange(); markSettingsDirty();"></select>
+          </div>
+
+          <div class="form-row">
+            <label for="sel-fps">帧率</label>
+            <select id="sel-fps" onchange="markSettingsDirty()"></select>
+          </div>
+
+          <div class="form-row">
+            <label for="rng-br">录像码率</label>
+            <div class="range-wrap">
+              <input type="range" id="rng-br" min="2" max="30" step="1" value="8" oninput="onBrInput()">
+              <span class="range-val" id="val-br">8 Mbps</span>
+            </div>
+          </div>
+
+          <div class="field-note">默认 8 Mbps（H.264 编码），画质与磁盘占用平衡较好。</div>
+
+          <div class="form-row form-push-bottom">
+            <label></label>
+            <button class="btn primary full" id="btn-apply" type="button" onclick="applySettings()">
+              <svg class="ico ico-16"><use href="#i-save"/></svg>
+              <span>应用拍摄设置</span>
+            </button>
+          </div>
+          <div class="field-note">应用修改会短暂重启采集进程，请在考试开始前调整完成。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <svg class="ico ico-14"><use href="#i-server"/></svg>
+  <span>本地控制台 127.0.0.1:8899 · 所有操作仅作用于本机考试录像系统</span>
+</footer>
+
+<!-- Stop Exam Confirm Modal -->
+<div class="modal-backdrop" id="stop-modal" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-icon">
+        <svg class="ico ico-22"><use href="#i-alert-triangle"/></svg>
+      </div>
+      <div>
+        <h3 class="modal-title" id="stop-modal-title">确认停止本场考试？</h3>
+        <p class="modal-desc">停止后将自动等待尾段录像落盘，并把整场录像导出保存到导出目录。</p>
+      </div>
+    </div>
+    <div class="modal-summary">
+      <svg class="ico ico-16"><use href="#i-clock"/></svg>
+      <span id="stop-modal-info">已录 00:00 · 0 位考生</span>
+    </div>
     <div class="modal-actions">
-      <button class="btn primary" id="btn-recover-resume" onclick="resumeExam()">继续本场录制</button>
-      <button class="btn" id="btn-recover-finish" onclick="finishExam()">结束并整理导出</button>
+      <button class="btn" type="button" onclick="closeStopModal()">继续录制</button>
+      <button class="btn danger" id="btn-confirm-stop" type="button" onclick="confirmStopExam()">
+        <svg class="ico ico-16"><use href="#i-square"/></svg>
+        <span>确认停止并保存</span>
+      </button>
     </div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+
+<!-- Toast -->
+<div class="toast info" id="toast" role="status" aria-live="polite">
+  <svg class="ico ico-16" id="toast-ico"><use href="#i-info"/></svg>
+  <span id="toast-msg"></span>
+</div>
 
 <script>
 let OVERVIEW = null;
 let CAMERAS = null;
+let BATCH = null;
 let EXAM_BUSY = false;
+let SETTINGS_DIRTY = false;
+let LAST_OVERVIEW_AT = 0;
 
 const $ = (id) => document.getElementById(id);
 
-function toast(msg, ms = 2800) {
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function setIcon(svgEl, name, spin = false) {
+  if (!svgEl) return;
+  const use = svgEl.querySelector("use");
+  if (use) use.setAttribute("href", "#i-" + name);
+  svgEl.classList.toggle("spin", !!spin);
+}
+
+function setBtn(btn, iconName, label, spin = false) {
+  if (!btn) return;
+  const svg = btn.querySelector("svg");
+  const span = btn.querySelector("span");
+  if (svg) setIcon(svg, iconName, spin);
+  if (span) span.textContent = label;
+}
+
+// ---------------- Theme (Light / Dark / Auto, synced across pages)
+const mqlDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function applyTheme(mode, persist = true) {
+  if (mode !== "light" && mode !== "dark" && mode !== "auto") mode = "auto";
+  const dark = mode === "dark" || (mode === "auto" && mqlDark && mqlDark.matches);
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  document.documentElement.setAttribute("data-theme-mode", mode);
+  if (persist) {
+    try { localStorage.setItem("exam_theme", mode); } catch (e) {}
+  }
+  document.querySelectorAll(".theme-btn").forEach((b) => {
+    const active = b.dataset.themeSet === mode;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+document.querySelectorAll(".theme-btn").forEach((b) => {
+  b.addEventListener("click", () => applyTheme(b.dataset.themeSet, true));
+});
+if (mqlDark && mqlDark.addEventListener) {
+  mqlDark.addEventListener("change", () => {
+    if ((document.documentElement.getAttribute("data-theme-mode") || "auto") === "auto") {
+      applyTheme("auto", false);
+    }
+  });
+}
+window.addEventListener("storage", (e) => {
+  if (e.key === "exam_theme") applyTheme(e.newValue || "auto", false);
+});
+
+// ---------------- Tabs
+function switchTab(name) {
+  const valid = ["monitor", "export", "settings"];
+  if (!valid.includes(name)) name = "monitor";
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    const active = b.dataset.tab === name;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => {
+    p.classList.toggle("active", p.id === "panel-" + name);
+  });
+  try { sessionStorage.setItem("exam_active_tab", name); } catch (e) {}
+}
+
+// ---------------- Toast
+function toast(msg, type = "info", ms = 2800) {
+  // Backward compatible if second arg is number
+  if (typeof type === "number") { ms = type; type = "info"; }
   const t = $("toast");
-  t.textContent = msg;
-  t.classList.add("show");
+  const iconMap = {
+    success: "check-circle",
+    error: "alert-circle",
+    warn: "alert-triangle",
+    info: "info"
+  };
+  t.className = "toast show " + type;
+  setIcon($("toast-ico"), iconMap[type] || "info", false);
+  $("toast-msg").textContent = msg;
   clearTimeout(window.__toastT);
   window.__toastT = setTimeout(() => t.classList.remove("show"), ms);
 }
@@ -748,11 +2009,11 @@ async function api(path, opts = {}) {
   return res;
 }
 
-function setDot(id, cls) { const e = $(id); e.className = "dot " + (cls || ""); }
-function pad(n) { return String(n).padStart(2, "0"); }
-function esc(s) {
-  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function setDot(id, cls) {
+  const e = $(id);
+  if (e) e.className = "dot " + (cls || "");
 }
+function pad(n) { return String(n).padStart(2, "0"); }
 
 function fmtClock(ts) {
   const d = new Date(ts * 1000);
@@ -761,13 +2022,38 @@ function fmtClock(ts) {
 
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(sec));
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-// ---------------- cameras
+function getLiveElapsed() {
+  if (!OVERVIEW || !OVERVIEW.exam) return 0;
+  const ex = OVERVIEW.exam;
+  if (ex.phase !== "recording") return ex.elapsed_sec || 0;
+  const drift = LAST_OVERVIEW_AT ? Math.max(0, (Date.now() - LAST_OVERVIEW_AT) / 1000) : 0;
+  return (ex.elapsed_sec || 0) + drift;
+}
+
+// ---------------- Dirty state for settings
+function markSettingsDirty() {
+  SETTINGS_DIRTY = true;
+  const b = $("settings-dirty-banner");
+  if (b && !(OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.phase !== "idle")) {
+    b.classList.remove("banner-hidden");
+  }
+}
+
+function clearSettingsDirty() {
+  SETTINGS_DIRTY = false;
+  const b = $("settings-dirty-banner");
+  if (b) b.classList.add("banner-hidden");
+}
+
+// ---------------- Cameras
 function camSignature(d) {
-  return JSON.stringify({ v: (d.video || []).map(c => c.id || c.name), a: d.audio || [] });
+  return JSON.stringify({ v: (d.video || []).map((c) => c.id || c.name), a: d.audio || [] });
 }
 
 function applyCameras(data) {
@@ -780,55 +2066,75 @@ function applyCameras(data) {
   const prev = sel.value;
   const prevA = as.value;
   sel.innerHTML = "";
-  (data.video || []).forEach(c => {
+  (data.video || []).forEach((c) => {
     const o = document.createElement("option");
-    o.value = c.id || c.name; o.textContent = c.label || c.name;
+    o.value = c.id || c.name;
+    o.textContent = c.label || c.name;
     sel.appendChild(o);
   });
-  if (!data.video || !data.video.length) sel.innerHTML = '<option value="">未发现摄像头</option>';
-  else if (prev && data.video.some(c => (c.id || c.name) === prev)) sel.value = prev;
+  if (!data.video || !data.video.length) {
+    sel.innerHTML = '<option value="">未发现摄像头</option>';
+  } else if (prev && data.video.some((c) => (c.id || c.name) === prev)) {
+    sel.value = prev;
+  }
   as.innerHTML = "";
-  (data.audio || []).forEach(a => {
+  (data.audio || []).forEach((a) => {
     const o = document.createElement("option");
-    o.value = a; o.textContent = a;
+    o.value = a;
+    o.textContent = a;
     as.appendChild(o);
   });
   if (prevA && (data.audio || []).includes(prevA)) as.value = prevA;
   sel.dataset.sig = sig;
-  if (isFirst || prev !== sel.value || !sel.dataset.inited) onCameraChange(true);
+  if (isFirst || prev !== sel.value || !sel.dataset.inited) {
+    sel.dataset.inited = "1";
+    onCameraChange(true);
+  }
 }
 
-async function refreshCameras() {
-  toast("正在识别摄像头…", 8000);
+async function refreshCameras(silent = false) {
+  const btn = $("btn-refresh-cam");
+  if (btn) {
+    btn.disabled = true;
+    setIcon(btn.querySelector("svg"), "refresh", true);
+  }
+  if (!silent) toast("正在识别摄像头…", "info", 6000);
   try {
     const data = await api("/api/cameras?force=1");
     applyCameras(data);
-    toast("摄像头识别完成");
-  } catch (e) { toast("识别失败：" + e, 5000); }
+    if (!silent) toast("摄像头识别完成", "success");
+  } catch (e) {
+    if (!silent) toast("识别失败：" + e, "error", 5000);
+  }
+  if (btn) {
+    setIcon(btn.querySelector("svg"), "refresh", false);
+    const busy = OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.phase !== "idle";
+    btn.disabled = !!busy;
+  }
 }
 
 async function pollCameras() {
-  try { applyCameras(await api("/api/cameras")); } catch (e) { /* ignore */ }
+  try { applyCameras(await api("/api/cameras")); } catch (e) {}
 }
 
 function currentCamera() {
   if (!CAMERAS) return null;
   const id = $("sel-camera").value;
-  return (CAMERAS.video || []).find(c => (c.id || c.name) === id) || null;
+  return (CAMERAS.video || []).find((c) => (c.id || c.name) === id) || null;
 }
 
-function onCameraChange(keepRes) {
+function onCameraChange() {
   const cam = currentCamera();
   const resSel = $("sel-res");
   resSel.innerHTML = "";
   if (!cam || !cam.formats || !cam.formats.length) return;
   const seen = new Set();
   const list = [];
-  cam.formats.forEach(f => {
+  cam.formats.forEach((f) => {
     const key = f.width + "x" + f.height + "|" + f.codec;
     if (!seen.has(key)) { seen.add(key); list.push(f); }
   });
-  list.forEach(f => {
+  list.forEach((f) => {
     const o = document.createElement("option");
     o.value = f.width + "x" + f.height + "|" + f.codec;
     o.textContent = `${f.width}×${f.height} (${f.codec})`;
@@ -842,14 +2148,14 @@ function onResChange() {
   const resSel = $("sel-res");
   const fpsSel = $("sel-fps");
   fpsSel.innerHTML = "";
-  if (!cam) return;
-  const key = resSel.value;
-  const [res, codec] = key.split("|");
+  if (!cam || !resSel.value) return;
+  const [res, codec] = resSel.value.split("|");
   const [w, h] = res.split("x").map(Number);
-  const fpsSet = new Set(cam.formats.filter(f => f.width === w && f.height === h && f.codec === codec).map(f => f.fps));
-  Array.from(fpsSet).sort((a, b) => b - a).forEach(fps => {
+  const fpsSet = new Set(cam.formats.filter((f) => f.width === w && f.height === h && f.codec === codec).map((f) => f.fps));
+  Array.from(fpsSet).sort((a, b) => b - a).forEach((fps) => {
     const o = document.createElement("option");
-    o.value = fps; o.textContent = fps + " fps" + (fps >= 30 ? "（高帧率）" : "");
+    o.value = fps;
+    o.textContent = fps + " fps" + (fps >= 30 ? "（高帧率）" : "");
     fpsSel.appendChild(o);
   });
   if (fpsSet.has(30)) fpsSel.value = "30";
@@ -859,9 +2165,10 @@ function onBrInput() {
   const v = Number($("rng-br").value);
   $("val-br").textContent = v + " Mbps";
   $("badge-br").textContent = v + " Mbps";
+  markSettingsDirty();
 }
 
-// ---------------- settings apply
+// ---------------- Settings Apply
 function readForm() {
   const cam = $("sel-camera").value;
   const key = $("sel-res").value || "1280x720|";
@@ -881,18 +2188,25 @@ function readForm() {
 
 async function applySettings() {
   const body = readForm();
-  if (!body.video_device) { toast("请先选择摄像头"); return; }
-  $("btn-apply").disabled = true;
-  $("btn-apply").textContent = "正在应用…";
+  if (!body.video_device) { toast("请先选择摄像头", "warn"); return; }
+  const btn = $("btn-apply");
+  btn.disabled = true;
+  setBtn(btn, "loader", "正在应用…", true);
   try {
     const r = await api("/api/apply", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
     });
-    if (r.ok) toast("已应用：" + (r.steps || []).join(" · "), 4000);
-    else toast("应用失败：" + (r.error || "未知错误"), 6000);
-  } catch (e) { toast("应用失败：" + e); }
-  $("btn-apply").disabled = false;
-  $("btn-apply").textContent = "应用拍摄设置";
+    if (r.ok) {
+      clearSettingsDirty();
+      toast("已应用：" + (r.steps || []).join(" · "), "success", 4000);
+    } else {
+      toast("应用失败：" + (r.error || "未知错误"), "error", 6000);
+    }
+  } catch (e) {
+    toast("应用失败：" + e, "error", 5000);
+  }
+  setBtn(btn, "save", "应用拍摄设置", false);
+  btn.disabled = false;
   await refreshOverview();
 }
 
@@ -902,513 +2216,228 @@ async function pickFolder(btn, inputId, title, autoSave) {
   const inp = $(inputId);
   if (!inp) return;
   PICK_BUSY = true;
-  const oldText = btn ? btn.textContent : "";
+  const oldHtml = btn ? btn.innerHTML : "";
   if (btn) { btn.disabled = true; btn.textContent = "选择中…"; }
-  toast("已打开系统文件夹选择窗口，请在弹出的窗口中选择文件夹…", 10000);
+  toast("已打开系统文件夹选择窗口，请在弹出的窗口中选择…", "info", 10000);
   try {
     const r = await api("/api/pick-folder", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({title: title || "选择文件夹", initial: (inp.value || "").trim()})
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: title || "选择文件夹", initial: (inp.value || "").trim() })
     });
     if (r && r.ok && r.path) {
       inp.value = r.path;
       inp.dispatchEvent(new Event("change"));
-      if (autoSave) {
-        await saveDir();
-      } else {
-        toast("已选择文件夹：" + r.path, 3500);
-      }
+      if (autoSave) await saveDir();
+      else toast("已选择文件夹：" + r.path, "success", 3500);
     } else if (r && r.cancelled) {
-      toast("已取消选择");
+      toast("已取消选择", "info");
     } else {
-      toast("无法打开文件夹选择窗口：" + ((r && r.error) || "未知错误"), 6500);
+      toast("无法打开文件夹选择窗口：" + ((r && r.error) || "未知错误"), "error", 6500);
     }
   } catch (e) {
-    toast("无法打开文件夹选择窗口：" + e, 6500);
+    toast("无法打开文件夹选择窗口：" + e, "error", 6500);
   }
   PICK_BUSY = false;
-  if (btn) { btn.disabled = false; btn.textContent = oldText; }
+  if (btn) { btn.disabled = false; btn.innerHTML = oldHtml; }
 }
 
 async function saveDir() {
   const dir = $("inp-dir").value.trim();
-  if (!dir) { toast("请输入导出路径"); return; }
-  const r = await api("/api/apply", {
-    method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ export_dir: dir, restart_capture: false })
-  });
-  if (r.ok) toast("导出路径已保存"); else toast("保存失败：" + (r.error || ""), 5000);
+  if (!dir) { toast("请输入导出路径", "warn"); return; }
+  try {
+    const r = await api("/api/apply", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ export_dir: dir, restart_capture: false })
+    });
+    if (r.ok) toast("导出路径已保存", "success");
+    else toast("保存失败：" + (r.error || ""), "error", 5000);
+  } catch (e) {
+    toast("保存失败：" + e, "error", 5000);
+  }
   await loadExports();
 }
 
 async function openFolder() {
-  await api("/api/open-folder", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-}
-
-// ---------------- 考前自检 / 试录回放
-let SELFCHECK = null;
-let SELFCHECK_LOADED = false;
-let SELFCHECK_BUSY = false;
-
-async function loadSelfcheck() {
   try {
-    const d = await api("/api/selfcheck");
-    SELFCHECK = (d && d.result && Object.keys(d.result).length) ? d.result : null;
-    SELFCHECK_LOADED = true;
-    renderSelfcheck();
-  } catch (e) { /* ignore */ }
-}
-
-function renderSelfcheck() {
-  const pill = $("sc-pill");
-  const grid = $("sc-grid");
-  const sum = $("sc-summary");
-  const audioRow = $("sc-audio-row");
-  const testBox = $("test-record-box");
-  const btnTest = $("btn-test-record");
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  const examBusy = ["preparing", "recording", "exporting"].includes(ex.phase || "idle") || !!ex.needs_recovery;
-  if (btnTest) {
-    btnTest.disabled = SELFCHECK_BUSY || examBusy;
-    btnTest.textContent = SELFCHECK_BUSY ? "自检/试录中…" : "试录 10 秒并回放";
-  }
-  const btnRun = $("btn-selfcheck");
-  if (btnRun) {
-    btnRun.disabled = SELFCHECK_BUSY || examBusy;
-    btnRun.textContent = SELFCHECK_BUSY ? "正在自检…" : "开始自检";
-  }
-  if (!SELFCHECK || !SELFCHECK.ok) {
-    pill.className = "sc-pill idle";
-    pill.textContent = "未检查";
-    grid.style.display = "none";
-    audioRow.style.display = "none";
-    testBox.style.display = "none";
-    sum.textContent = "开始考试前建议先自检：逐项检查摄像头画面、麦克风、磁盘、采集/Frigate/mediamtx、本机时间与考场区域，并可试录 10 秒确认音画。";
-    return;
-  }
-  const lv = SELFCHECK.levels || {pass: 0, warn: 0, fail: 0};
-  const passed = !!SELFCHECK.passed;
-  pill.className = "sc-pill " + (passed ? (lv.warn ? "warn" : "pass") : "fail");
-  pill.textContent = passed ? (lv.warn ? `通过（${lv.warn} 项提醒）` : "全部通过") : `有 ${lv.fail || 1} 项失败`;
-  sum.textContent = `最近自检：${SELFCHECK.checked_at_text || "–"} · 通过 ${lv.pass} 项 · 提醒 ${lv.warn} 项 · 失败 ${lv.fail} 项`;
-  const checks = SELFCHECK.checks || [];
-  grid.style.display = checks.length ? "grid" : "none";
-  grid.innerHTML = checks.map(c => {
-    const ico = c.level === "pass" ? "✓" : c.level === "warn" ? "!" : "×";
-    const adv = (c.level !== "pass" && c.advice) ? `<div class="adv">建议：${esc(c.advice)}</div>` : "";
-    return `<div class="sc-item ${c.level}">
-      <div class="ico">${ico}</div>
-      <div><div class="ttl">${esc(c.title)}</div><div class="dt">${esc(c.detail)}</div>${adv}</div>
-    </div>`;
-  }).join("");
-  const au = SELFCHECK.audio_level;
-  if (au && (au.max_db !== null && au.max_db !== undefined || au.mean_db !== null && au.mean_db !== undefined)) {
-    const peak = (au.max_db !== null && au.max_db !== undefined) ? Number(au.max_db) : Number(au.mean_db || -60);
-    const pct = Math.max(0, Math.min(100, ((peak + 60) / 60) * 100));
-    $("sc-audio-bar").style.width = pct.toFixed(0) + "%";
-    $("sc-audio-text").textContent = `平均 ${au.mean_db ?? "–"} dB · 峰值 ${au.max_db ?? "–"} dB`;
-    audioRow.style.display = "flex";
-  } else {
-    audioRow.style.display = "none";
-  }
-  const test = SELFCHECK.test;
-  if (test) {
-    testBox.style.display = "block";
-    const st = $("sc-test-status");
-    const okT = !!test.ok;
-    st.textContent = okT
-      ? `试录成功：${test.duration} 秒 · ${test.size_mb} MB · ${test.has_audio ? "有音轨" : "无音轨"} · ${test.tested_at_text || ""}`
-      : `试录异常：${test.error || "未知错误"}`;
-    if (test.url) {
-      const v = $("sc-video");
-      v.style.display = "block";
-      if (v.dataset.src !== test.url) { v.dataset.src = test.url; v.src = test.url; }
-    }
-  } else {
-    testBox.style.display = "none";
-  }
-}
-
-async function runSelfcheck() {
-  if (SELFCHECK_BUSY) return;
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  if (["preparing", "recording", "exporting"].includes(ex.phase || "idle") || ex.needs_recovery) {
-    toast("考试进行中或存在待恢复考试，暂不能自检"); return;
-  }
-  SELFCHECK_BUSY = true;
-  renderSelfcheck();
-  toast("正在自检（检查采集、摄像头、麦克风电平、磁盘等，约 10–25 秒）…", 6000);
-  try {
-    const r = await api("/api/selfcheck/run", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r && r.ok) {
-      SELFCHECK = r;
-      SELFCHECK_LOADED = true;
-      renderSelfcheck();
-      toast(r.passed ? "自检通过" : "自检发现失败项，请按提示处理后再开始考试", 5000);
-    } else {
-      toast("自检失败：" + ((r && r.error) || "未知错误"), 6000);
-    }
-  } catch (e) { toast("自检失败：" + e, 6000); }
-  SELFCHECK_BUSY = false;
-  renderSelfcheck();
-}
-
-async function testRecord() {
-  if (SELFCHECK_BUSY) return;
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  if (["preparing", "recording", "exporting"].includes(ex.phase || "idle") || ex.needs_recovery) {
-    toast("考试进行中或存在待恢复考试，暂不能试录"); return;
-  }
-  SELFCHECK_BUSY = true;
-  renderSelfcheck();
-  $("test-record-box").style.display = "block";
-  $("sc-test-status").textContent = "正在试录 10 秒，请稍候…（期间请正常说话/面向摄像头）";
-  try {
-    const r = await api("/api/selfcheck/test-record", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: 10})
-    });
-    if (r && r.url) {
-      if (!SELFCHECK || !SELFCHECK.ok) SELFCHECK = {ok: true, passed: false, checks: [], levels: {pass:0,warn:0,fail:0}};
-      SELFCHECK.test = r;
-      const v = $("sc-video");
-      v.style.display = "block";
-      v.dataset.src = r.url;
-      v.src = r.url;
-      const st = $("sc-test-status");
-      st.textContent = r.ok
-        ? `试录成功：${r.duration} 秒 · ${r.size_mb} MB · ${r.has_audio ? "有音轨" : "无音轨"} · ${r.tested_at_text || ""}`
-        : `试录异常：${r.error || "未知错误"}`;
-      toast(r.ok ? "试录完成，可在下方回放确认音画" : ("试录异常：" + (r.error || "")), 5000);
-    } else {
-      $("sc-test-status").textContent = "试录失败：" + ((r && (r.error || r.message)) || "未知错误");
-      toast("试录失败：" + ((r && (r.error || r.message)) || "未知错误"), 6000);
-    }
+    await api("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   } catch (e) {
-    $("sc-test-status").textContent = "试录失败：" + e;
-    toast("试录失败：" + e, 6000);
-  }
-  SELFCHECK_BUSY = false;
-  renderSelfcheck();
-}
-
-// ---------------- 告警 / 恢复 / 大计时
-function renderAlerts(alerts) {
-  const box = $("alert-banner");
-  if (!box) return;
-  alerts = alerts || [];
-  if (!alerts.length) { box.className = "alert-banner"; box.innerHTML = ""; return; }
-  box.className = "alert-banner show";
-  box.innerHTML = alerts.map(a =>
-    `<div class="alert-item ${a.level === "bad" ? "bad" : "warn"}">
-      <span>${a.level === "bad" ? "⛔" : "⚠️"}</span>
-      <span>${esc(a.title)}<span class="ad">${esc(a.detail || "")}</span></span>
-    </div>`
-  ).join("");
-}
-
-function renderBigTimer(ex, o) {
-  const el = $("big-timer");
-  if (!el) return;
-  const phase = ex.phase || "idle";
-  const manualRec = ((o && o.manual) || {}).state === "recording";
-  if (phase === "recording") {
-    const elapsed = (ex.elapsed_sec || 0) + Math.max(0, (o.clock || Date.now() / 1000) - ((o.clock || Date.now() / 1000) - (ex.elapsed_sec || 0)));
-    const realElapsed = Math.max(0, (o.clock || Date.now() / 1000) - (ex.start_at || o.clock || Date.now() / 1000));
-    el.className = "big-timer show";
-    el.innerHTML = `${fmtDur(realElapsed)}<small>${manualRec ? "本场已录 · 手动录制中" : "本场已录"}</small>`;
-  } else {
-    el.className = "big-timer";
-    el.innerHTML = "";
+    toast("打开目录失败：" + e, "error", 4000);
   }
 }
 
-function renderRecoveryModal(rec) {
-  const modal = $("recovery-modal");
-  if (!modal) return;
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  const needed = !!(rec && rec.needed) || !!ex.needs_recovery;
-  if (!needed) { modal.classList.remove("show"); return; }
-  const phase = rec.phase || ex.phase || "recording";
-  const startAt = rec.start_at || ex.start_at;
-  const interruptedAt = rec.interrupted_at || ex.interrupted_at;
-  $("recovery-text").textContent = phase === "exporting"
-    ? "上次考试已停止，但整场录像还没整理导出完成。请重新提交导出，或检查导出目录后结束。"
-    : "系统发现上一场考试未正常结束（可能是程序退出、断电或异常关闭）。请选择「继续本场录制」接着录，或「结束并整理导出」把已经录到的片段收尾。";
-  let meta = "";
-  if (startAt) meta += `开始时间：${fmtClock(startAt)}`;
-  if (interruptedAt) meta += `${meta ? " · " : ""}发现中断：${fmtClock(interruptedAt)}`;
-  meta += `${meta ? "<br>" : ""}中断期间无法补录的内容会在考试报告中标记说明。`;
-  $("recovery-meta").innerHTML = meta;
-  $("btn-recover-resume").style.display = phase === "recording" ? "" : "none";
-  $("btn-recover-finish").textContent = phase === "exporting" ? "重新提交整场导出" : "结束并整理导出";
-  modal.classList.add("show");
-}
-
-async function resumeExam() {
-  const btn = $("btn-recover-resume");
-  if (btn) { btn.disabled = true; btn.textContent = "正在恢复…"; }
-  try {
-    const r = await api("/api/exam/resume", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r && r.ok) { toast("已恢复本场录制，继续考试", 4000); $("recovery-modal").classList.remove("show"); }
-    else toast("恢复失败：" + ((r && r.error) || "未知错误"), 6000);
-  } catch (e) { toast("恢复失败：" + e, 6000); }
-  if (btn) { btn.disabled = false; btn.textContent = "继续本场录制"; }
-  await refreshOverview();
-}
-
-async function finishExam() {
-  if (!confirm("确定结束上一场异常中断的考试并整理导出吗？\n中断期间无法补录，报告会记录中断说明。")) return;
-  const btn = $("btn-recover-finish");
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api("/api/exam/finish", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r && r.ok) { toast(r.message || "已结束并开始整理导出", 5000); $("recovery-modal").classList.remove("show"); }
-    else toast("操作失败：" + ((r && r.error) || "未知错误"), 6000);
-  } catch (e) { toast("操作失败：" + e, 6000); }
-  if (btn) btn.disabled = false;
-  await refreshOverview();
-}
-
-// ---------------- 考试控制
+// ---------------- Exam Control + Stop Confirmation Modal
 async function startExam() {
   if (EXAM_BUSY) return;
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  const phase = ex.phase || "idle";
-  if (ex.needs_recovery) { renderRecoveryModal(OVERVIEW.recovery || {needed: true, phase}); toast("请先处理异常中断的上一场考试"); return; }
+  const phase = OVERVIEW && OVERVIEW.exam ? OVERVIEW.exam.phase : "idle";
   if (phase !== "idle") return;
-  if (!OVERVIEW || !OVERVIEW.settings.video_device) { toast("请先选择摄像头"); return; }
-  if (!SELFCHECK_LOADED) await loadSelfcheck();
-  let force = false;
-  if (!SELFCHECK || !SELFCHECK.ok || !SELFCHECK.passed) {
-    if (!confirm("尚未通过考前自检（或存在失败项）。\n建议先点「开始自检」处理摄像头/麦克风/磁盘等问题。\n仍要强制开始考试吗？")) return;
-    force = true;
-  } else {
-    const age = Date.now() / 1000 - Number(SELFCHECK.checked_at || 0);
-    if (age > 600) {
-      if (!confirm("上次自检已超过 10 分钟，环境可能已变化。仍要开始考试吗？")) return;
-      force = true;
-    }
+  if (!OVERVIEW || !OVERVIEW.settings.video_device) {
+    toast("请先到「设备设置」选择摄像头", "warn");
+    switchTab("settings");
+    return;
   }
   EXAM_BUSY = true;
-  $("btn-exam-start").disabled = true;
-  $("btn-exam-start").textContent = "正在准备…";
+  const startBtn = $("btn-exam-start");
+  startBtn.disabled = true;
+  setBtn(startBtn, "loader", "正在准备…", true);
   $("exam-title").textContent = "正在准备考试…";
-  $("exam-sub").textContent = "正在连接摄像头与录像服务，请稍候（约 10 秒）";
+  $("exam-sub").textContent = "正在连接摄像头与录像服务，请稍候（约 10–20 秒）";
+  setIcon($("exam-ring-ico"), "loader", true);
+  $("exam-ring").className = "status-ring prep";
   try {
-    const r = await api("/api/exam/start", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({force})
-    });
-    if (r.ok) toast("考试已开始，正在录制", 3500);
-    else toast("开始失败：" + (r.error || "未知错误"), 6000);
-  } catch (e) { toast("开始失败：" + e, 6000); }
+    const r = await api("/api/exam/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) {
+      clearSettingsDirty();
+      toast("考试已开始，正在整场录制", "success", 3500);
+    } else {
+      toast("开始失败：" + (r.error || "未知错误"), "error", 6000);
+    }
+  } catch (e) {
+    toast("开始失败：" + e, "error", 6000);
+  }
   EXAM_BUSY = false;
-  $("btn-exam-start").textContent = "开始考试";
+  setBtn(startBtn, "play", "开始考试", false);
   await refreshOverview();
 }
 
-async function stopExam() {
+function openStopModal() {
   if (EXAM_BUSY) return;
-  if (!confirm("确定要停止本场考试并开始整场导出吗？\n停止后本场不能再继续录制。")) return;
+  const phase = OVERVIEW && OVERVIEW.exam ? OVERVIEW.exam.phase : "idle";
+  if (phase !== "recording") return;
+  const segCount = (OVERVIEW.exam.segments || []).length;
+  $("stop-modal-info").textContent = `已录 ${fmtDur(getLiveElapsed())} · ${segCount} 位考生段`;
+  $("stop-modal").classList.add("open");
+}
+
+function closeStopModal() {
+  $("stop-modal").classList.remove("open");
+}
+
+async function confirmStopExam() {
+  closeStopModal();
+  if (EXAM_BUSY) return;
   EXAM_BUSY = true;
   $("btn-exam-stop").disabled = true;
   try {
-    const r = await api("/api/exam/stop", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r.ok) toast("考试已结束，正在保存整场录像…", 4000);
-    else toast("停止失败：" + (r.error || "未知错误"), 6000);
-  } catch (e) { toast("停止失败：" + e, 6000); }
+    const r = await api("/api/exam/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) toast("考试已结束，正在保存整场录像…", "info", 4000);
+    else toast("停止失败：" + (r.error || "未知错误"), "error", 6000);
+  } catch (e) {
+    toast("停止失败：" + e, "error", 6000);
+  }
   EXAM_BUSY = false;
   await refreshOverview();
 }
 
-// ---------------- 考试中手动录制片段（开始录制 / 停止录制 两个按钮）
-let MANUAL_BUSY = false;
-async function startManualRecord() {
-  if (MANUAL_BUSY) return;
-  const cur = (OVERVIEW && OVERVIEW.manual) || {};
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  const state = cur.state || "idle";
-  if ((ex.phase || "idle") !== "recording") { toast("请先开始考试，再开始录制"); return; }
-  if (state === "recording") { toast("手动录制已在进行中"); return; }
-  if (state === "exporting") { toast("上一个手动片段还在保存，请稍候"); return; }
-  MANUAL_BUSY = true;
-  const btn = $("btn-manual-start");
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api("/api/manual_record/start", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r.ok) {
-      toast("手动录制已开始", 3000);
-      if (r.manual) OVERVIEW = Object.assign({}, OVERVIEW, { manual: r.manual });
-    } else {
-      toast("开始录制失败：" + (r.error || "未知错误"), 5000);
-    }
-  } catch (e) { toast("开始录制失败：" + e, 5000); }
-  MANUAL_BUSY = false;
-  await refreshOverview();
-}
+$("stop-modal").addEventListener("click", (e) => {
+  if (e.target === $("stop-modal")) closeStopModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("stop-modal").classList.contains("open")) closeStopModal();
+});
 
-async function stopManualRecord() {
-  if (MANUAL_BUSY) return;
-  const cur = (OVERVIEW && OVERVIEW.manual) || {};
-  const state = cur.state || "idle";
-  if (state !== "recording") { toast("当前没有进行中的手动录制"); return; }
-  MANUAL_BUSY = true;
-  const btn = $("btn-manual-stop");
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api("/api/manual_record/stop", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r.ok) {
-      toast("已停止手动录制，正在自动导出片段到 manual 文件夹…", 4000);
-      if (r.manual) OVERVIEW = Object.assign({}, OVERVIEW, { manual: r.manual });
-    } else {
-      toast("停止录制失败：" + (r.error || "未知错误"), 5000);
-    }
-  } catch (e) { toast("停止录制失败：" + e, 5000); }
-  MANUAL_BUSY = false;
-  await refreshOverview();
-}
-
-function renderManualRecord(m, ex, o) {
-  m = m || {};
-  const state = m.state || "idle";
-  const examRec = (ex.phase || "idle") === "recording";
-  const title = $("manual-title"), status = $("manual-status");
-  const btnStart = $("btn-manual-start"), btnStop = $("btn-manual-stop");
-  if (!title || !status || !btnStart || !btnStop) return;
-  title.className = "mt";
-  let canStart = false, canStop = false;
-
-  if (state === "recording") {
-    const now = o.clock || (Date.now() / 1000);
-    const elapsed = Math.max(0, now - (m.start_at || now));
-    title.textContent = "正在手动录制";
-    title.className = "mt rec";
-    status.textContent = `已录 ${fmtDur(elapsed)} · 点「停止录制」结束并自动导出到 manual 文件夹`;
-    canStop = true;
-  } else if (state === "exporting") {
-    title.textContent = "正在保存手动片段…";
-    status.textContent = "正在从 Frigate 当前录像中截取并导出到导出目录的 manual 文件夹，请稍候";
-  } else if (state === "done") {
-    const file = m.file ? String(m.file).split(/[\\/]/).pop() : (m.name || "手动片段");
-    title.textContent = "手动片段已保存";
-    const dur = m.duration_sec ? ` · ${m.duration_sec} 秒` : "";
-    const size = m.size_mb ? ` · ${m.size_mb} MB` : "";
-    status.textContent = `已保存到 manual/${file}${dur}${size}` + (examRec ? " · 可继续点「开始录制」" : "");
-    canStart = examRec;
-  } else if (state === "failed") {
-    title.textContent = "手动片段保存失败";
-    title.className = "mt rec";
-    status.textContent = (m.error || "未知错误") + (examRec ? " · 可重新点「开始录制」" : "");
-    canStart = examRec;
-  } else {
-    title.textContent = "手动录制片段";
-    if (examRec) {
-      status.textContent = "考试录制中：点「开始录制」截取当前录像的一段，点「停止录制」后自动导出，不用去 Frigate 手动点导出";
-      canStart = true;
-    } else {
-      status.textContent = "开始考试后可用：点「开始录制」截取当前录像的一段，点「停止录制」后自动导出到导出目录下的 manual 文件夹。";
-    }
-  }
-  btnStart.disabled = MANUAL_BUSY || !canStart;
-  btnStop.disabled = MANUAL_BUSY || !canStop;
-}
-
-function renderRecordingState(rec, ex, o) {
-  rec = rec || {};
-  const line = $("rec-line"), dot = $("dot-rec"), text = $("rec-status-text"), detail = $("rec-detail");
-  if (!line || !dot || !text || !detail) return;
-  const state = rec.state || "unknown";
-  const phase = ex.phase || "idle";
-  dot.className = "dot";
-  line.className = "rec-line";
-  if (state === "recording") {
-    line.className = "rec-line on";
-    dot.className = "dot rec";
-    text.textContent = "Frigate 录像：正在录制";
-    const age = rec.last_segment_age;
-    let d = "监听 Frigate 录像片段";
-    if (age !== null && age !== undefined) d = `最近录像片段 ${age < 1 ? "<1" : Math.round(age)} 秒前`;
-    if (o && o.frigate && o.frigate.camera && o.frigate.camera.camera_fps !== null && o.frigate.camera.camera_fps !== undefined) {
-      d += ` · 画面 ${o.frigate.camera.camera_fps} fps`;
-    }
-    detail.textContent = d;
-  } else if (state === "stopped") {
-    dot.className = "dot bad";
-    text.textContent = "Frigate 录像：已停止";
-    if (phase === "recording") detail.textContent = "考试进行中，但 Frigate 没有新的录像片段";
-    else if (phase === "preparing") detail.textContent = "Frigate 正在重启准备";
-    else if (phase === "exporting") detail.textContent = "整场录像导出中";
-    else detail.textContent = "当前未在考试录像";
-  } else {
-    text.textContent = "Frigate 录像：状态未知";
-    detail.textContent = "Frigate 离线或查询失败";
+function updateRecordingSub() {
+  if (!OVERVIEW || !OVERVIEW.exam || OVERVIEW.exam.phase !== "recording") return;
+  const ex = OVERVIEW.exam;
+  const liveSeg = (ex.segments || []).find((s) => s.ongoing);
+  let sub = `开始 ${fmtClock(ex.start_at)} · 已录 ${fmtDur(getLiveElapsed())}`;
+  if (liveSeg) sub += ` · 第 ${liveSeg.index} 位考生正在台上`;
+  $("exam-sub").textContent = sub;
+  if ($("stop-modal").classList.contains("open")) {
+    $("stop-modal-info").textContent = `已录 ${fmtDur(getLiveElapsed())} · ${(ex.segments || []).length} 位考生段`;
   }
 }
 
-function renderExam(ex, o) {
+function renderExam(ex) {
   const phase = ex.phase || "idle";
   const busy = phase !== "idle";
   const ring = $("exam-ring");
-  ring.className = "ring" + (phase === "recording" ? " rec" : phase === "exporting" ? " export" : "");
-  ring.textContent = phase === "recording" ? "🔴" : (phase === "exporting" || phase === "preparing") ? "⏳" : "🎓";
+  const ringIco = $("exam-ring-ico");
+
+  if (phase === "recording") {
+    ring.className = "status-ring rec";
+    setIcon(ringIco, "radio", false);
+  } else if (phase === "exporting" || phase === "preparing") {
+    ring.className = "status-ring " + (phase === "preparing" ? "prep" : "export");
+    setIcon(ringIco, "loader", true);
+  } else {
+    ring.className = "status-ring";
+    setIcon(ringIco, "video", false);
+  }
 
   $("btn-exam-start").disabled = EXAM_BUSY || busy;
   $("btn-exam-stop").disabled = EXAM_BUSY || phase !== "recording";
 
   const segs = ex.segments || [];
-  const liveSeg = segs.find(s => s.ongoing);
-
   if (phase === "preparing") {
     $("exam-title").textContent = "正在准备考试…";
     $("exam-sub").textContent = "正在连接摄像头与录像服务，请稍候";
   } else if (phase === "recording") {
-    const elapsed = ex.elapsed_sec + Math.max(0, Date.now() / 1000 - (o.clock || Date.now() / 1000));
     $("exam-title").textContent = "考试进行中";
-    let sub = `开始 ${fmtClock(ex.start_at)} · 已录 ${fmtDur(elapsed)}`;
-    if (liveSeg) sub += ` · 第 ${liveSeg.index} 位考生正在台上`;
-    $("exam-sub").textContent = sub;
+    updateRecordingSub();
   } else if (phase === "exporting") {
     $("exam-title").textContent = "已停止考试";
-    $("exam-sub").textContent = "正在保存整场录像到导出文件夹，请稍候…";
+    $("exam-sub").textContent = "正在等待尾段落盘并保存整场录像，请稍候…";
   } else {
     $("exam-title").textContent = "未开始考试";
     if (ex.end_at && ex.export_name) {
       if (ex.export_status === "failed") {
-        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · 整场保存失败：${ex.export_error || "未知原因"}`;
+        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · 保存失败：${ex.export_error || "未知原因"}`;
       } else {
-        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · ${segs.length} 位考生 · 整场录像已保存（${ex.export_name}）`;
+        $("exam-sub").textContent = `上一场 ${fmtClock(ex.start_at)}–${fmtClock(ex.end_at)} · ${segs.length} 位考生 · 已保存（${ex.export_name}）`;
       }
     } else {
       $("exam-sub").textContent = "准备好后点击「开始考试」，整场连续录制并自动按考生分段。";
     }
   }
 
-  // 考生段列表
-  $("seg-count").textContent = segs.length ? `共 ${segs.length} 段` : "";
+  // Segments list
+  $("seg-count").textContent = segs.length ? `${segs.length} 段` : "0 段";
   if (!segs.length) {
-    $("segs").innerHTML = `<div class="none">${phase === "recording" ? "等待考生上台…" : "还没有考生上场"}</div>`;
+    const title = phase === "recording" ? "等待考生上台…" : "还没有考生上场";
+    const desc = phase === "recording" ? "考生进入考试区域后将自动生成录像段" : "开始考试后，考生进入画面区域将自动分段";
+    $("segs").innerHTML = `<div class="empty-box">
+      <div class="empty-ico"><svg class="ico ico-20"><use href="#i-users"/></svg></div>
+      <div class="empty-title">${esc(title)}</div>
+      <div class="empty-desc">${esc(desc)}</div>
+    </div>`;
   } else {
-    $("segs").innerHTML = segs.map(s => {
+    $("segs").innerHTML = segs.map((s) => {
       const range = s.ongoing ? `${fmtClock(s.start)} – 进行中` : `${fmtClock(s.start)} – ${fmtClock(s.end)}`;
       const dur = fmtDur(s.duration_sec);
       return `<div class="seg${s.ongoing ? " ongoing" : ""}">
-        <div class="no">${s.index}</div>
-        <div class="time">第 ${s.index} 位考生${s.ongoing ? '<span class="tag-live">进行中</span>' : ""}<small>${range}</small></div>
-        <div class="dur">${dur}</div>
+        <div class="seg-no">${esc(s.index)}</div>
+        <div class="seg-body">
+          <div class="seg-name">
+            <span>第 ${esc(s.index)} 位考生</span>
+            ${s.ongoing ? '<span class="pill live">进行中</span>' : ""}
+          </div>
+          <div class="seg-range">
+            <svg class="ico ico-14"><use href="#i-clock"/></svg>
+            <span>${esc(range)}</span>
+          </div>
+        </div>
+        <div class="seg-dur">${esc(dur)}</div>
       </div>`;
     }).join("");
   }
 
-  // 非空闲时锁定拍摄设置，避免考试中重启采集
-  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "chk-audio", "sel-audio", "btn-apply"].forEach(id => {
+  // Lock settings while non-idle
+  $("tab-lock-settings").classList.toggle("show", busy);
+  $("settings-lock-banner").classList.toggle("banner-hidden", !busy);
+  if (busy) $("settings-dirty-banner").classList.add("banner-hidden");
+  else if (SETTINGS_DIRTY) $("settings-dirty-banner").classList.remove("banner-hidden");
+
+  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "chk-audio", "sel-audio", "btn-apply"].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = busy;
   });
 }
 
-// ---------------- overview / snapshot / exports
+// ---------------- Overview / Snapshot / Exports
 function renderOverview(o) {
   OVERVIEW = o;
-  const s = o.settings;
+  LAST_OVERVIEW_AT = Date.now();
+  const s = o.settings || {};
   const ex = o.exam || {};
 
   setDot("dot-frigate", o.frigate.ok ? "ok" : "bad");
@@ -1416,36 +2445,38 @@ function renderOverview(o) {
   setDot("dot-capture", o.capture.running ? "ok" : "bad");
   $("txt-capture").textContent = o.capture.running ? "采集运行中" : "采集未运行";
   const diskOk = o.disk && o.disk.free_gb > 10;
-  setDot("dot-disk", diskOk ? "ok" : "warn");
+  setDot("dot-disk", o.disk ? (diskOk ? "ok" : "warn") : "");
   $("txt-disk").textContent = o.disk ? ("剩余 " + o.disk.free_gb + " GB") : "存储未知";
 
-  $("badge-res").textContent = s.width + "×" + s.height;
-  $("badge-fps").textContent = s.fps + " fps";
-  $("badge-br").textContent = s.bitrate_mbps + " Mbps";
-  $("badge-audio").textContent = s.audio_enabled ? "音频 开" : "音频 关";
+  $("badge-res").textContent = (s.width || "–") + "×" + (s.height || "–");
+  $("badge-fps").textContent = (s.fps || "–") + " fps";
+  if (!SETTINGS_DIRTY) {
+    $("badge-br").textContent = (s.bitrate_mbps || "–") + " Mbps";
+    if (document.activeElement !== $("rng-br") && s.bitrate_mbps != null) {
+      $("rng-br").value = s.bitrate_mbps;
+      $("val-br").textContent = s.bitrate_mbps + " Mbps";
+    }
+    if (document.activeElement !== $("chk-audio")) {
+      $("chk-audio").checked = !!s.audio_enabled;
+    }
+  }
+  const audioOn = SETTINGS_DIRTY ? $("chk-audio").checked : !!s.audio_enabled;
+  $("badge-audio").textContent = audioOn ? "音频 开" : "音频 关";
+  setIcon($("badge-audio-ico"), audioOn ? "vol-on" : "vol-off", false);
+
   if (document.activeElement !== $("inp-dir")) $("inp-dir").value = s.export_dir || "";
   if (document.activeElement !== $("inp-manual") && !$("inp-manual").value) $("inp-manual").value = s.manual_dir || "";
-  $("rng-br").value = s.bitrate_mbps;
-  $("val-br").textContent = s.bitrate_mbps + " Mbps";
-  $("chk-audio").checked = !!s.audio_enabled;
 
-  renderExam(ex, o);
-  renderManualRecord(o.manual || {}, ex, o);
-  renderRecordingState(o.recording || {}, ex, o);
-  renderAlerts(o.alerts || []);
-  renderBigTimer(ex, o);
-  renderRecoveryModal(o.recovery || {needed: !!ex.needs_recovery, phase: ex.phase, start_at: ex.start_at, interrupted_at: ex.interrupted_at});
-  renderSelfcheck();
-  if (o.update && !UPDATE_BUSY) renderUpdateStatus(o.update);
+  renderExam(ex);
 
-  const cam = o.frigate.camera || {};
+  const cam = (o.frigate && o.frigate.camera) || {};
   const online = o.frigate.ok && o.capture.running && cam.camera_fps > 0;
-  $("live-badge").className = "live" + (online ? " on" : "");
+  $("live-badge").className = "live-pill" + (online ? " on" : "");
   $("live-text").textContent = online ? "LIVE" : "离线";
   if (!online) {
     $("preview-img").style.display = "none";
-    $("preview-empty").style.display = "block";
-    $("preview-empty").textContent = o.capture.running ? "正在连接画面…" : "等待画面";
+    $("preview-empty").style.display = "flex";
+    $("preview-empty-txt").textContent = o.capture.running ? "正在连接画面…" : "等待画面";
   }
 }
 
@@ -1472,143 +2503,90 @@ async function refreshSnapshot() {
       const url = URL.createObjectURL(blob);
       const img = $("preview-img");
       const old = img.src;
-      img.onload = () => { if (old.startsWith("blob:")) URL.revokeObjectURL(old); };
+      img.onload = () => { if (old && old.startsWith("blob:")) URL.revokeObjectURL(old); };
       img.src = url;
       img.style.display = "block";
       $("preview-empty").style.display = "none";
     }
-  } catch (e) { /* ignore */ }
+  } catch (e) {}
   snapBusy = false;
+}
+
+async function copyFileName(name) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(name);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = name;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    toast("已复制文件名", "success", 2000);
+  } catch (e) {
+    toast("复制失败", "error", 2000);
+  }
 }
 
 async function loadExports() {
   try {
     const d = await api("/api/exports");
     const box = $("files");
-    if (!d.files || !d.files.length) { box.innerHTML = '<div class="none">还没有保存的录像</div>'; return; }
-    box.innerHTML = d.files.map(f =>
-      `<div class="file"><span class="name" title="${f.name}">${f.name}</span><span class="meta">${f.size_mb} MB · ${f.mtime}</span></div>`
-    ).join("");
-  } catch (e) { /* ignore */ }
-}
-
-
-// ---------------- 自动更新状态 / 考试报告
-let UPDATE_BUSY = false;
-
-function renderUpdateStatus(u) {
-  u = u || {};
-  const pill = $("update-pill");
-  const grid = $("update-grid");
-  const sum = $("update-summary");
-  if (!pill || !grid) return;
-  const git = u.git || {};
-  const docker = u.docker || {};
-  const image = u.image || {};
-  if (u.skipped) {
-    pill.className = "sc-pill warn"; pill.textContent = "已跳过";
-  } else if ((u.errors || []).length) {
-    pill.className = "sc-pill fail"; pill.textContent = "需处理";
-  } else if (git.ok || docker.ok) {
-    pill.className = "sc-pill pass"; pill.textContent = "已检查";
-  } else {
-    pill.className = "sc-pill idle"; pill.textContent = "尚未检查";
-  }
-  const commit = git.after || git.before || (u.git_current && u.git_current.commit) || "–";
-  const tools = u.tools || [];
-  const toolTxt = tools.length ? tools.map(t => `${t.name}${t.ok ? "✓" : "✗"}`).join(" · ") : "–";
-  const items = [
-    ["代码版本", commit + (git.source ? `（${git.source}）` : "")],
-    ["项目更新", git.message || u.skipped || "尚未检查（启动时自动检查）"],
-    ["Docker", docker.message || "尚未检查"],
-    ["Frigate 镜像", image.selected ? `${image.selected}\n${image.message || ""}` : (image.message || "尚未检查")],
-    ["最近检查", u.checked_at_text || "–"],
-    ["环境工具", toolTxt],
-  ];
-  grid.innerHTML = items.map(([k, v]) => `<div class="update-kv"><b>${esc(k)}</b><span>${esc(v).replace(/\n/g, "<br>")}</span></div>`).join("");
-  const errs = u.errors || [];
-  if (u.skipped) {
-    sum.textContent = "本次跳过自动更新：" + u.skipped;
-  } else if (errs.length) {
-    sum.textContent = "更新检查提醒：" + errs.join("；");
-  } else if (u.restart_required) {
-    sum.textContent = "项目代码已更新，请重启控制台（关闭后重新运行启动脚本）使新功能生效。";
-  } else {
-    sum.textContent = "启动时会自动检查 GitHub 最新代码（失败自动回退 Gitee），并补齐 Docker 与 Frigate 镜像；考试进行中不会执行更新。Gitee 地址可在 data/update.json 的 gitee_url 中配置。";
-  }
-  const btn = $("btn-update-run");
-  if (btn && !UPDATE_BUSY) { btn.disabled = false; btn.textContent = "检查并更新"; }
-}
-
-async function refreshUpdateStatus() {
-  try {
-    const u = await api("/api/update/status");
-    if (!UPDATE_BUSY) renderUpdateStatus(u);
-  } catch (e) { /* ignore */ }
-}
-
-function pollUpdate(times) {
-  if (times <= 0) {
-    UPDATE_BUSY = false;
-    const btn = $("btn-update-run");
-    if (btn) { btn.disabled = false; btn.textContent = "检查并更新"; }
-    refreshUpdateStatus();
-    return;
-  }
-  setTimeout(async () => {
-    let u = null;
-    try { u = await api("/api/update/status"); } catch (e) {}
-    if (u) renderUpdateStatus(u);
-    pollUpdate(times - 1);
-  }, 2500);
-}
-
-async function runUpdate() {
-  if (UPDATE_BUSY) return;
-  const ex = (OVERVIEW && OVERVIEW.exam) || {};
-  if (["preparing", "recording", "exporting"].includes(ex.phase || "idle") || ex.needs_recovery) {
-    toast("考试进行中或存在待恢复考试，暂不能更新"); return;
-  }
-  if (!confirm("将检查 GitHub 最新代码（失败自动回退 Gitee），并检查/更新 Docker 与 Frigate 镜像。\n确认执行？更新完成后如代码有变化需重启控制台。")) return;
-  UPDATE_BUSY = true;
-  const btn = $("btn-update-run");
-  if (btn) { btn.disabled = true; btn.textContent = "更新检查中…"; }
-  try {
-    const r = await api("/api/update/run", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r && r.ok) {
-      toast(r.message || "已开始检查更新", 4500);
-      pollUpdate(40);
-    } else {
-      toast("无法更新：" + ((r && r.error) || "未知错误"), 6000);
-      UPDATE_BUSY = false;
-      if (btn) { btn.disabled = false; btn.textContent = "检查并更新"; }
+    const files = d.files || [];
+    $("exports-count").textContent = files.length + " 个文件";
+    if (!files.length) {
+      box.innerHTML = `<div class="empty-box">
+        <div class="empty-ico"><svg class="ico ico-20"><use href="#i-file-video"/></svg></div>
+        <div class="empty-title">还没有保存的录像</div>
+        <div class="empty-desc">考试停止或批量导出完成后，文件会显示在这里</div>
+      </div>`;
+      return;
     }
-  } catch (e) {
-    toast("更新失败：" + e, 6000);
-    UPDATE_BUSY = false;
-    if (btn) { btn.disabled = false; btn.textContent = "检查并更新"; }
-  }
+    box.innerHTML = files.map((f) => {
+      const safeName = esc(f.name);
+      return `<div class="file-row">
+        <div class="file-main">
+          <div class="file-ico"><svg class="ico ico-16"><use href="#i-file-video"/></svg></div>
+          <span class="file-name" title="${safeName}">${safeName}</span>
+        </div>
+        <div class="file-right">
+          <span class="file-meta">${esc(f.size_mb)} MB · ${esc(f.mtime)}</span>
+          <button class="btn sm icon-only" type="button" data-copy="${safeName}" title="复制文件名" aria-label="复制文件名">
+            <svg class="ico ico-14"><use href="#i-copy"/></svg>
+          </button>
+        </div>
+      </div>`;
+    }).join("");
+    box.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => copyFileName(btn.dataset.copy));
+    });
+  } catch (e) {}
 }
 
-async function exportReport() {
-  try {
-    const r = await api("/api/report/export", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
-    if (r && r.ok) {
-      toast(`考试报告已保存到导出目录：${r.name}`, 5000);
-      loadExports();
-    } else {
-      toast("保存报告失败：" + ((r && r.error) || "未知错误"), 6000);
-    }
-  } catch (e) { toast("保存报告失败：" + e, 6000); }
-}
-
-// ---------------- 考务 / 考序表 / 手动素材 / 批量导出
-let BATCH = null;
-
+// ---------------- Roster / Manual / Batch Export
 function initBatchDate() {
   if (!$("inp-batch-date").value) {
     const d = new Date();
-    $("inp-batch-date").value = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+    $("inp-batch-date").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+}
+
+function updateMetaPills(room, session) {
+  const rp = $("meta-pill-room");
+  const sp = $("meta-pill-session");
+  if (room) {
+    rp.style.display = "inline-flex";
+    $("meta-pill-room-txt").textContent = room;
+  } else {
+    rp.style.display = "none";
+  }
+  if (session) {
+    sp.style.display = "inline-flex";
+    $("meta-pill-session-txt").textContent = session;
+  } else {
+    sp.style.display = "none";
   }
 }
 
@@ -1618,17 +2596,29 @@ async function loadRoster() {
     if (d.meta) {
       if (document.activeElement !== $("meta-room")) $("meta-room").value = d.meta.room || "";
       if (document.activeElement !== $("meta-session")) $("meta-session").value = d.meta.session || "";
+      updateMetaPills(d.meta.room || "", d.meta.session || "");
     }
     const n = (d.students || []).length;
-    $("roster-status").textContent = n ? `已载入考序表：${n} 位考生（${d.source_name || "CSV"}）` : "未载入考序表（不载入时导出文件会落到「待定_xx」）";
-  } catch (e) { /* ignore */ }
+    $("roster-status").textContent = n
+      ? `已载入考序表：${n} 位考生（${d.source_name || "CSV"}）`
+      : "未载入考序表（不载入时导出文件会落到「待定_xx」）";
+  } catch (e) {}
 }
 
 async function saveExamMeta() {
-  await api("/api/exam_meta", {
-    method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({room: $("meta-room").value.trim(), session: $("meta-session").value.trim()})
-  });
+  const room = $("meta-room").value.trim();
+  const session = $("meta-session").value.trim();
+  updateMetaPills(room, session);
+  try {
+    await api("/api/exam_meta", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ room, session })
+    });
+    const h = $("meta-save-hint");
+    h.style.display = "inline-flex";
+    clearTimeout(window.__metaHintT);
+    window.__metaHintT = setTimeout(() => { h.style.display = "none"; }, 2200);
+  } catch (e) {}
 }
 
 async function uploadRoster(inp) {
@@ -1640,236 +2630,240 @@ async function uploadRoster(inp) {
     for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
     const b64 = btoa(bin);
     const r = await api("/api/roster", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({filename: f.name, content_b64: b64})
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: f.name, content_b64: b64 })
     });
-    if (r.ok) { toast(`考序表已载入：${r.count} 位考生`, 3500); await loadRoster(); }
-    else toast("考序表载入失败：" + (r.error || ""), 6000);
-  } catch (e) { toast("考序表载入失败：" + e, 6000); }
+    if (r.ok) {
+      toast(`考序表已载入：${r.count} 位考生`, "success", 3500);
+      await loadRoster();
+    } else {
+      toast("考序表载入失败：" + (r.error || ""), "error", 6000);
+    }
+  } catch (e) {
+    toast("考序表载入失败：" + e, "error", 6000);
+  }
   inp.value = "";
 }
 
 async function scanManual() {
   const dir = $("inp-manual").value.trim();
-  if (!dir) { toast("请填写手动素材文件夹路径"); return; }
-  $("btn-scan-manual").disabled = true;
+  if (!dir) { toast("请填写手动素材文件夹路径", "warn"); return; }
+  const btn = $("btn-scan-manual");
+  btn.disabled = true;
+  setBtn(btn, "loader", "扫描中…", true);
   try {
     const r = await api("/api/manual/scan", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({dir})
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir })
     });
-    if (r.ok) { toast(`已发现 ${r.count} 个手动录制视频`, 3500); renderManual(r.count); }
-    else toast("扫描失败：" + (r.error || ""), 6000);
-  } catch (e) { toast("扫描失败：" + e, 6000); }
-  $("btn-scan-manual").disabled = false;
+    if (r.ok) {
+      toast(`已发现 ${r.count} 个手动录制视频`, "success", 3500);
+      renderManual(r.count);
+    } else {
+      toast("扫描失败：" + (r.error || ""), "error", 6000);
+    }
+  } catch (e) {
+    toast("扫描失败：" + e, "error", 6000);
+  }
+  setBtn(btn, "search", "扫描", false);
+  btn.disabled = false;
 }
 
 function renderManual(count) {
-  const el = $("manual-assets-status");
-  if (el) el.textContent = count ? `已发现 ${count} 个手动录制视频（导出时按时间顺序接在 Frigate 分段后对号）` : "未扫描手动素材";
-}
-
-// ---------------- 账号 / 考场信息下发（预留，暂未启用）
-let ACCOUNT = null;
-async function refreshAccount() {
-  try {
-    ACCOUNT = await api("/api/account/status");
-    renderAccount();
-  } catch (e) { /* ignore */ }
-}
-
-function renderAccount() {
-  const a = ACCOUNT || {};
-  const enabled = !!a.enabled;
-  ["inp-account-user", "inp-account-pass", "inp-account-room", "inp-account-session"].forEach(id => {
-    const el = $(id);
-    if (el) el.disabled = !enabled;
-  });
-  const btn = $("btn-account-login");
-  if (btn) {
-    btn.disabled = !enabled;
-    btn.textContent = enabled ? (a.logged_in ? "切换账号" : "登录") : "登录（暂未启用）";
-  }
-  const st = $("account-status");
-  if (st) st.textContent = a.message || "预留功能：后续支持服务端下发操作员账号、考场信息与人员名单，当前未启用";
-  if (enabled) {
-    if (a.room && $("inp-account-room") && !$("inp-account-room").value) $("inp-account-room").value = a.room;
-    if (a.session && $("inp-account-session") && !$("inp-account-session").value) $("inp-account-session").value = a.session;
-  }
-  const roster = $("account-roster");
-  if (roster) {
-    if (enabled) {
-      roster.textContent = a.logged_in
-        ? `操作员：${(a.operator && (a.operator.display_name || a.operator.username)) || "-"} · 人员名单 ${a.roster_count || 0} 人`
-        : "请先登录操作员账号，登录后由服务端下发考场信息与人员名单";
-    } else {
-      roster.textContent = "未连接服务端（预留接口：/api/account/status、/api/account/login、/api/account/exam-info）";
-    }
-  }
-}
-
-async function accountLogin() {
-  if (!ACCOUNT || !ACCOUNT.enabled) {
-    toast("账号功能为预留功能，暂未启用");
-    return;
-  }
-  const username = $("inp-account-user").value.trim();
-  const password = $("inp-account-pass").value;
-  if (!username) { toast("请输入操作员账号"); return; }
-  try {
-    const r = await api("/api/account/login", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({username, password})
-    });
-    if (r.ok) { toast("操作员登录成功"); await refreshAccount(); }
-    else toast("登录失败：" + (r.error || "未知错误"), 5000);
-  } catch (e) { toast("登录失败：" + e, 5000); }
+  $("manual-status").textContent = count
+    ? `已发现 ${count} 个手动录制视频（导出时按时间顺序接在 Frigate 分段后对号）`
+    : "未扫描手动素材";
 }
 
 async function exportBatch(mode) {
   if (mode === "session" && OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.phase === "recording") {
-    toast("正在考试中，请先点「停止考试」再导出"); return;
+    toast("正在考试中，请先停止考试再导出", "warn");
+    return;
   }
-  const body = {mode, include_manual: $("chk-include-manual").checked};
+  const body = { mode, include_manual: $("chk-include-manual").checked };
   if (mode === "day") {
     const d = $("inp-batch-date").value;
-    if (!d) { toast("请选择要导出的日期"); return; }
+    if (!d) { toast("请选择要导出的日期", "warn"); return; }
     body.date = d;
   }
   try {
     const r = await api("/api/batch/create", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
     });
-    if (r.ok) { toast("已开始导出，按考序表自动命名", 3500); BATCH = r.batch; renderBatch(); }
-    else toast("导出失败：" + (r.error || "未知错误"), 6000);
-  } catch (e) { toast("导出失败：" + e, 6000); }
+    if (r.ok) {
+      toast("已开始批量导出，按考序表自动命名", "success", 3500);
+      BATCH = r.batch;
+      renderBatch();
+    } else {
+      toast("导出失败：" + (r.error || "未知错误"), "error", 6000);
+    }
+  } catch (e) {
+    toast("导出失败：" + e, "error", 6000);
+  }
 }
 
 async function retryBatch() {
-  const r = await api("/api/batch/retry", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-  if (r.ok) toast(r.message || "已重新开始失败项"); else toast("重试失败：" + (r.error || ""), 5000);
+  try {
+    const r = await api("/api/batch/retry", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) toast(r.message || "已重新开始失败项", "success");
+    else toast("重试失败：" + (r.error || ""), "error", 5000);
+  } catch (e) {
+    toast("重试失败：" + e, "error", 5000);
+  }
   await refreshBatch();
 }
 
 async function zipBatch() {
-  const r = await api("/api/batch/zip", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-  if (r.ok) toast("正在打包 ZIP…"); else toast("打包失败：" + (r.error || ""), 5000);
+  try {
+    const r = await api("/api/batch/zip", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) toast("正在打包 ZIP…", "info");
+    else toast("打包失败：" + (r.error || ""), "error", 5000);
+  } catch (e) {
+    toast("打包失败：" + e, "error", 5000);
+  }
   await refreshBatch();
 }
 
 function batchStatusText(b) {
   const total = b.items.length;
-  const done = b.items.filter(i => i.status === "done").length;
-  const failed = b.items.filter(i => i.status === "failed").length;
-  const st = {queued: "排队中", running: "导出中", done: "已完成", partial: "部分失败", failed: "失败"}[b.status] || b.status;
-  return {total, done, failed, text: `${st} · 已完成 ${done}/${total}` + (failed ? ` · 失败 ${failed}` : "")};
+  const done = b.items.filter((i) => i.status === "done").length;
+  const failed = b.items.filter((i) => i.status === "failed").length;
+  const st = { queued: "排队中", running: "导出中", done: "已完成", partial: "部分失败", failed: "失败" }[b.status] || b.status;
+  return {
+    total, done, failed,
+    text: `${st} · 已完成 ${done}/${total}` + (failed ? ` · 失败 ${failed}` : "")
+  };
 }
 
 function renderBatch() {
   const box = $("batch-box");
+  const tabBadge = $("tab-badge-batch");
   const b = BATCH;
-  if (!b) { box.innerHTML = '<div class="none">还没有导出批次</div>'; return; }
+  if (!b) {
+    tabBadge.className = "tab-badge";
+    box.innerHTML = `<div class="empty-box">
+      <div class="empty-ico"><svg class="ico ico-20"><use href="#i-inbox"/></svg></div>
+      <div class="empty-title">还没有导出批次</div>
+      <div class="empty-desc">选择「导出本场考生录像」或「导出整天」开始批量处理</div>
+    </div>`;
+    return;
+  }
   const st = batchStatusText(b);
   const pct = st.total ? Math.round(st.done / st.total * 100) : 0;
   const running = b.status === "queued" || b.status === "running";
+  tabBadge.className = "tab-badge" + (running ? " show" : (st.failed > 0 ? " show bad" : ""));
+
   const canRetry = !running && st.failed > 0;
   const canZip = !running && st.done > 0 && b.zip_status !== "running";
   let zipTxt = "";
   if (b.zip_status === "running") zipTxt = "正在打包 ZIP…";
   else if (b.zip_status === "done") zipTxt = "ZIP 已生成：" + (b.zip_file || "").split(/[\\/]/).pop();
   else if (b.zip_status === "failed") zipTxt = "ZIP 打包失败：" + (b.zip_error || "");
-  const itemsHtml = b.items.map(it => {
+
+  const itemsHtml = b.items.map((it) => {
     const cls = it.status === "done" ? "ok" : it.status === "failed" ? "bad" : it.status === "running" ? "run" : "wait";
-    const stTxt = {done: "完成", failed: "失败", running: "导出中", pending: "等待"}[it.status] || it.status;
+    const stTxt = { done: "完成", failed: "失败", running: "导出中", pending: "等待" }[it.status] || it.status;
     const srcTxt = it.source === "manual" ? "手动" : "Frigate";
     const meta = `${srcTxt} · ${fmtClock(it.start)}–${fmtClock(it.end)} · ${fmtDur(it.end - it.start)}` + (it.has_audio === false ? " · 无音轨" : "");
-    const err = it.status === "failed" && it.error ? `<small style="color:var(--red)">${it.error}</small>` : "";
+    const err = it.status === "failed" && it.error ? `<small class="bitem-err">${esc(it.error)}</small>` : "";
     const mcls = (it.match === "已对号" || it.match === "人工校对") ? "ok" : "";
     return `<div class="bitem">
-      <div class="idx">${it.index}</div>
-      <div class="nm" title="${it.final_name}">${it.final_name}<small>${meta}</small>${err}</div>
-      <span class="pill match ${mcls}">${it.match}</span>
-      <span class="pill ${cls}">${stTxt}</span>
+      <div class="bitem-idx">${esc(it.index)}</div>
+      <div class="bitem-nm" title="${esc(it.final_name)}">${esc(it.final_name)}<small>${esc(meta)}</small>${err}</div>
+      <span class="pill ${mcls}">${esc(it.match || "")}</span>
+      <span class="pill ${cls}">${esc(stTxt)}</span>
     </div>`;
   }).join("");
+
   box.innerHTML = `
     <div class="batch-head">
-      <div class="lbl">${b.label || b.id}</div>
-      <div class="st">${st.text}</div>
+      <div class="batch-lbl">${esc(b.label || b.id)}</div>
+      <div class="batch-st">${esc(st.text)}</div>
     </div>
-    <div class="progress ${b.status === 'done' ? 'done' : (b.status === 'failed' ? 'failed' : '')}"><i style="width:${pct}%"></i></div>
-    <div class="btns" style="margin-top:4px">
-      <button class="btn small" ${canRetry ? "" : "disabled"} onclick="retryBatch()">失败重试</button>
-      <button class="btn small" ${canZip ? "" : "disabled"} onclick="zipBatch()">打包 ZIP</button>
-      <button class="btn small" onclick="window.open('/review','_blank')">人工校对页</button>
+    <div class="progress ${b.status === "done" ? "done" : (b.status === "failed" ? "failed" : "")}"><i style="width:${pct}%"></i></div>
+    <div class="btn-grid-3">
+      <button class="btn" type="button" ${canRetry ? "" : "disabled"} onclick="retryBatch()">
+        <svg class="ico ico-16"><use href="#i-refresh"/></svg>
+        <span>失败重试</span>
+      </button>
+      <button class="btn" type="button" ${canZip ? "" : "disabled"} onclick="zipBatch()">
+        <svg class="ico ico-16"><use href="#i-archive"/></svg>
+        <span>打包 ZIP</span>
+      </button>
+      <a class="btn" href="/review">
+        <svg class="ico ico-16"><use href="#i-external"/></svg>
+        <span>人工校对</span>
+      </a>
     </div>
-    <div class="hint" id="zip-status" style="margin-top:6px">${zipTxt}</div>
-    <div class="bitems">${itemsHtml || '<div class="none">没有条目</div>'}</div>`;
+    <div class="zip-note" id="zip-status">${esc(zipTxt)}</div>
+    <div class="bitems">${itemsHtml || '<div class="empty-box"><div class="empty-title">批次中没有条目</div></div>'}</div>`;
 }
 
 async function refreshBatch() {
   try {
     const d = await api("/api/batch");
-    const prev = BATCH && BATCH.id;
     BATCH = d.batch || null;
     renderBatch();
-  } catch (e) { /* ignore */ }
+  } catch (e) {}
 }
 
 function initFromSettings(s) {
+  if (!s) return;
   if (s.video_device) {
     const sel = $("sel-camera");
-    if (Array.from(sel.options).some(o => o.value === s.video_device)) sel.value = s.video_device;
+    if (Array.from(sel.options).some((o) => o.value === s.video_device)) sel.value = s.video_device;
   }
   onCameraChange();
   const resSel = $("sel-res");
   const want = `${s.width}x${s.height}|${s.input_codec || ""}`;
-  const opt = Array.from(resSel.options).find(o => o.value === want)
-    || Array.from(resSel.options).find(o => o.value.startsWith(`${s.width}x${s.height}|`));
+  const opt = Array.from(resSel.options).find((o) => o.value === want)
+    || Array.from(resSel.options).find((o) => o.value.startsWith(`${s.width}x${s.height}|`));
   if (opt) {
     resSel.value = opt.value;
     onResChange();
     const fpsSel = $("sel-fps");
-    if (Array.from(fpsSel.options).some(o => o.value == s.fps)) fpsSel.value = String(s.fps);
+    if (Array.from(fpsSel.options).some((o) => o.value == s.fps)) fpsSel.value = String(s.fps);
   }
   if (s.audio_device) {
     const as = $("sel-audio");
-    if (Array.from(as.options).some(o => o.value === s.audio_device)) as.value = s.audio_device;
+    if (Array.from(as.options).some((o) => o.value === s.audio_device)) as.value = s.audio_device;
   }
+  if (s.bitrate_mbps != null) {
+    $("rng-br").value = s.bitrate_mbps;
+    $("val-br").textContent = s.bitrate_mbps + " Mbps";
+  }
+  $("chk-audio").checked = !!s.audio_enabled;
+  clearSettingsDirty();
 }
 
 async function boot() {
+  applyTheme(document.documentElement.getAttribute("data-theme-mode") || "auto", false);
+  try {
+    const savedTab = sessionStorage.getItem("exam_active_tab");
+    if (savedTab) switchTab(savedTab);
+  } catch (e) {}
+
   initBatchDate();
-  await refreshCameras();
+  await refreshCameras(true);
   await refreshOverview();
   if (OVERVIEW) initFromSettings(OVERVIEW.settings);
-  await loadSelfcheck();
-  await refreshUpdateStatus();
-  await refreshAccount();
   await loadExports();
   await loadRoster();
   try {
     const m = await api("/api/manual");
-    if (!OVERVIEW || !$("inp-manual").value) $("inp-manual").value = m.dir || m.default_dir || "";
+    if (!OVERVIEW || !$("inp-manual").value) $("inp-manual").value = m.dir || "";
     renderManual((m.assets || []).length);
-  } catch (e) { /* ignore */ }
+  } catch (e) {}
   await refreshBatch();
+
   $("meta-room").addEventListener("change", saveExamMeta);
   $("meta-session").addEventListener("change", saveExamMeta);
+
+  setInterval(updateRecordingSub, 1000);
   setInterval(refreshOverview, 2000);
   setInterval(refreshSnapshot, 1200);
   setInterval(loadExports, 6000);
   setInterval(pollCameras, 8000);
   setInterval(refreshBatch, 2500);
-  setInterval(refreshUpdateStatus, 15000);
-  window.addEventListener("beforeunload", (e) => {
-    const ex = (OVERVIEW && OVERVIEW.exam) || {};
-    const m = (OVERVIEW && OVERVIEW.manual) || {};
-    if (["preparing", "recording", "exporting"].includes(ex.phase || "idle") || m.state === "recording") {
-      e.preventDefault();
-      e.returnValue = "考试录制进行中，离开页面不会停止录制，但请确认是否真的离开？";
-      return e.returnValue;
-    }
-  });
 }
 boot();
 </script>
