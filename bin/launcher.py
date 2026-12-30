@@ -246,6 +246,19 @@ def server_python():
     return sys.executable or "python3"
 
 
+def pull_missing_image():
+    """本机没有 Frigate 镜像时，按国内源优先自动拉取。"""
+    for c in IMAGE_CANDIDATES:
+        ui.info("本机缺少镜像，正在拉取：" + c)
+        r = run(["docker", "pull", c], timeout=600)
+        if r.returncode == 0:
+            ui.ok("镜像拉取完成：" + c)
+            return c
+        tail = ((r.stderr or r.stdout or "").strip().splitlines() or ["拉取失败"])[-1]
+        ui.warn("镜像拉取失败：" + tail[:160])
+    return None
+
+
 def start_server():
     DATA.mkdir(parents=True, exist_ok=True)
     kill_pid_file(SERVER_PID)
@@ -283,7 +296,10 @@ def run_auto_update():
     if not upd.exists():
         return
     ui.step(1, 4, "检查代码更新与运行环境")
-    r = run([sys.executable, str(upd), "--on-start"], timeout=60)
+    r = run([sys.executable, str(upd), "--on-start"], timeout=480)
+    if r.returncode == 124:
+        ui.warn("启动前检查超时（Docker 启动或镜像拉取较慢），继续执行后续启动步骤")
+        return
     st_path = DATA / "update_status.json"
     st = {}
     try:
@@ -355,8 +371,10 @@ def cmd_start(args):
         return 1
     img = pick_image()
     if not img:
-        ui.error("本机没有可用的 Frigate 镜像")
-        ui.info("请先拉取镜像，或设置环境变量 FRIGATE_IMAGE 指定镜像")
+        img = pull_missing_image()
+    if not img:
+        ui.error("本机没有可用的 Frigate 镜像，自动拉取也失败")
+        ui.info("请检查网络后重试，或手动执行 docker pull docker.cnb.cool/frigate-cn/frigate:stable")
         return 1
     ui.keyval("使用镜像", img)
 

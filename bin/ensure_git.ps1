@@ -9,8 +9,10 @@ if (Test-MinGit $Target) { exit 0 }
 
 $Version = '2.56.1.2'
 $Urls = @(
-    "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip",
-    "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1-64-bit.zip"
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
+    "https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
+    "https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
+    "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip"
 )
 $ExpectedSha256 = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_git_' + [guid]::NewGuid().ToString('N'))
