@@ -5,13 +5,13 @@
 **面向音乐学院考试的无人值守录像与自动分段导出系统 —— 摄像头采集、Frigate 检测录制、四按钮控制台、按考序表自动命名导出，全平台启动。**
 
 ![Frigate](https://img.shields.io/badge/Frigate-0.18-2496ED?logo=docker&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-libx264%20%2F%20VAAPI%20%2F%20VideoToolbox-007808?logo=ffmpeg&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-lightgrey)
 ![Runtime](https://img.shields.io/badge/Runtime-Offline-success)
 ![Status](https://img.shields.io/badge/Status-Active-green)
 
-[简介](#简介) · [功能](#功能) · [架构](#技术架构) · [快速开始](#快速开始) · [目录结构](#目录结构) · [接口速查](#接口速查) · [文档索引](#文档索引) · [已知限制](#已知限制与后续)
+[简介](#简介) · [功能](#功能) · [架构](#技术架构) · [快速开始](#快速开始) · [首次使用与跨平台运行时](#首次使用zip-解压版与各平台运行时) · [目录结构](#目录结构) · [接口速查](#接口速查) · [文档索引](#文档索引) · [已知限制](#已知限制与后续)
 
 </div>
 
@@ -41,7 +41,8 @@
 | **批量导出与命名** | 上传考序表 CSV → 按考生段逐段导出，自动命名 `考场_YYYYMMDD_场次_序号_班级_学号_姓名_HHMMSS.mp4`，没有考序表或对不上号时按时间顺序命名 `candidate_no1.mp4`、`candidate_no2.mp4`… |
 | **人工校对与打包** | `exports/manifest.csv` 记录来源、起止时间、时长、文件名、对号状态、音轨、考试状态、大小与 SHA256；`/review` 支持视频预览、修改起止时间、合并/拆分考生段、标记缺考/补录、改信息同步改名；一键打包 ZIP |
 | **完整性与考试报告** | 导出文件默认只读并计算 SHA256；基于 Frigate 录像片段检测缺段（>15 秒）与覆盖率；`/report` 生成可打印/下载的单页考试报告，并可保存到导出目录 |
-| **自动更新与自补齐** | 启动时自动从 GitHub 拉取最新代码，失败回退 Gitee（可配置）；自动启动 Docker 并检查/补齐 Frigate 镜像，已有镜像后台刷新；考试进行中自动跳过更新 |
+| **首次关联与自动更新** | ZIP 解压版（无 `.git`）首次启动自动 `git init` 关联官方仓库、备份现有代码后拉取最新 `main` 并对齐；已是 Git 仓库则启动时从 GitHub 拉取，失败依次尝试 GitHub 加速代理与 Gitee；本地改动先备份 patch + `git stash`，冲突以远程为准并保留备份；仅 CRLF 噪声自动规范化；考试进行中自动跳过更新 |
+| **环境自补齐与实时进度** | 自动发现并拉起容器运行时（Windows Docker Desktop；macOS Kiri / Docker Desktop / OrbStack / Colima；Linux 原生 docker）；自动检查并补齐便携 Python、MinGit、FFmpeg、mediamtx（含版本检查与强制更新），下载、`git fetch`、镜像拉取均在终端显示实时进度条；仅系统级安装/启动时按需提权（Windows UAC / macOS 系统授权框 / Linux sudo），不整体以 root 运行 |
 | **容错** | 单线程导出队列、失败重试、等待尾段保护、配置与 `exam_zone` 跨重启保留；每次启动重置业务状态，历史导出归档不丢文件 |
 | **账号与考场下发** | **预留功能，默认不启用**：已预留 `/api/account/status|login|logout|exam-info` 与前端卡片；后续接服务端下发操作员、考场、场次与名单 |
 
@@ -76,9 +77,9 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 
 | 依赖 | 版本 / 说明 |
 | :--- | :--- |
-| Docker | Windows 用 Docker Desktop（WSL2 后端）；macOS 可用 Docker Desktop 或 Kiri；Linux 用 docker |
-| Frigate 镜像 | `docker.cnb.cool/frigate-cn/frigate:stable`（离线机需提前 `docker load`） |
-| 工具 | `bin/tools/` 放当前平台的 `ffmpeg` / `ffprobe` / `mediamtx`；Windows 额外放便携 `python/`（被 gitignore，需按机器放置） |
+| 容器运行时 | Windows：Docker Desktop（WSL2 后端）；macOS：Kiri（推荐，轻量、原生 arm64）/ Docker Desktop / OrbStack / Colima 任选其一，启动器自动发现并拉起；Linux：Docker Engine（`systemctl start docker`，缺失时可经 sudo 安装） |
+| Frigate 镜像 | 多架构镜像（含 `linux/amd64` 与 `linux/arm64`），默认依次尝试 `docker.cnb.cool/frigate-cn/frigate:stable`、`ghcr.dockerproxy.net/blakeblackshear/frigate:stable`、`ghcr.io/blakeblackshear/frigate:stable`、`blakeblackshear/frigate:stable`；离线机需提前 `docker load` |
+| 小工具 | 首次启动自动补齐到 `bin/tools/`：Windows 便携 Python 3.13 + MinGit + FFmpeg，全平台 mediamtx；系统已装的 ffmpeg / git / python 会优先复用；可用 `python bin/tools_bootstrap.py check` 查看版本、`ensure` 补齐、`update` 强制更新 |
 | 浏览器 | 任意现代浏览器，访问 `http://127.0.0.1:8899` |
 
 ### 启动与停止
@@ -89,10 +90,12 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 | Linux | `./linux启动控制台.sh` | `./linux停止控制台.sh` | `python3 bin/launcher.py start` |
 | macOS | 双击 `mac启动控制台.command` | `mac停止控制台.command` | `python3 bin/launcher.py start` |
 
-启动流程（`bin/launcher.py start`）：
-1. **自动更新检查**（`bin/update.py --on-start`）：本地工作区干净时从 GitHub 拉取最新 `main`，失败自动尝试 Gitee；有未提交修改、考试进行中或存在待恢复考试时自动跳过，绝不覆盖本地修改。
-2. **自动补齐环境**：Docker 未运行时自动启动（Windows Docker Desktop / macOS Docker Desktop / Linux `systemctl start docker`），检查本机 Frigate 镜像，缺失时依次尝试国内镜像源拉取；已有镜像则启动后在后台按间隔刷新。
-3. 启动 Frigate 容器与控制台，打开 `http://127.0.0.1:8899`。启动后的后台镜像刷新不会阻塞进入考试界面。
+启动流程（`bin/launcher.py start`，各步骤实时打印状态与进度）：
+
+1. **代码更新 / 首次关联**（`bin/update.py --on-start`）：Git 仓库直接从 GitHub 拉取最新 `main`（失败回退加速代理 / Gitee）；ZIP 解压版先备份代码，再 `git init` 关联官方仓库、拉取并对齐到最新提交。本地未提交改动会先备份 patch 并暂存，绝不覆盖；考试进行中或存在待恢复考试时跳过更新。
+2. **容器运行时与镜像**（`bin/docker_runtime.py`）：按「当前环境 → 各 docker context → 已知 unix socket」三级发现可用运行时，成功后仅在当前进程注入 `DOCKER_HOST` / `DOCKER_CONTEXT`，不修改用户全局配置；未运行则按平台拉起，macOS 无任何运行时时可经 Homebrew 安装 Kiri 或打开下载页。随后检查本机 Frigate 镜像，缺失时按镜像源顺序拉取（显示进度），已有镜像则后台按间隔刷新。
+3. **小工具补齐**（`bin/tools_bootstrap.py`）：检查 ffmpeg / ffprobe / mediamtx / git / python 版本，缺失或过旧时下载便携版或调用系统包管理器安装（需要授权时走提权通道）。
+4. **启动服务**：首次运行从 `.example` 模板复制 `bin/data/config/config.yaml` 与 `mediamtx.yml`，启动 Frigate 容器、控制台（8899）与采集，并打开浏览器。启动后的后台镜像刷新不会阻塞进入考试界面。
 
 > Gitee 仓库创建后，在 `bin/data/update.json` 中填写即可启用回退：
 >
@@ -107,7 +110,7 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 > }
 > ```
 >
-> 也可用环境变量 `GITHUB_REPO_URL` / `GITEE_REPO_URL` 覆盖；临时跳过启动更新可设置 `EXAM_SKIP_UPDATE=1`。
+> 也可用环境变量 `GITHUB_REPO_URL` / `GITEE_REPO_URL` 覆盖；临时跳过启动更新可设置 `EXAM_SKIP_UPDATE=1`，跳过自动更新与镜像拉取可设 `EXAM_AUTO_UPDATE=0`。
 
 常用命令：
 
@@ -115,10 +118,37 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 python bin/launcher.py start          # 启动 Frigate 容器 + 控制台并打开浏览器
 python bin/launcher.py status         # 查看 Frigate / 控制台 / 采集状态
 python bin/launcher.py stop --all     # 停止采集、控制台与 Frigate 容器
-python bin/launcher.py doctor         # 考场机离线预检
+python bin/launcher.py doctor         # 考场机离线预检（等价 python bin/preflight.py）
+python bin/update.py --check          # 只检查代码 / 运行时 / 镜像 / 工具状态，不改动环境
+python bin/docker_runtime.py          # 诊断容器运行时（context、socket、架构、是否就绪）
+python bin/tools_bootstrap.py check    # 检查 ffmpeg / mediamtx / git / python 版本
 python bin/smoke_test.py --seconds 12 # 自动冒烟：开始考试→录制→停止→自动导出→校验
 python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 ```
+
+### 首次使用：ZIP 解压版与各平台运行时
+
+**为什么 ZIP 下载后第一次启动会「克隆源码」？**
+从 GitHub 点 `Code → Download ZIP` 得到的目录没有 `.git`，无法直接 `git pull`。启动器检测到 `bin/launcher.py` 存在但无 `.git` 时，会先把现有代码（不含 `bin/tools`、`bin/data`、录像与导出）完整备份到 `bin/data/backup/pre-git-init-<时间戳>/`，然后 `git init`、关联官方仓库、`git fetch --depth 1` 拉取最新 `main`（终端显示 git 下载进度），最后 `git reset --hard FETCH_HEAD` 对齐。`reset` 只对齐被 Git 跟踪的源码，被忽略的便携工具、配置、录像和导出都会保留。之后每次启动即按普通 Git 仓库自动更新。
+
+**进度条与下载源**
+便携 Python、MinGit、FFmpeg、mediamtx、Frigate 镜像以及 `git fetch` 都在当前终端实时输出进度：交互终端为动态进度条（含已下载/总大小与百分比），被重定向到日志时按每 10% 输出一行。下载优先官方源，失败自动回退国内镜像 / GitHub 加速代理；Frigate 镜像默认走国内可访问的多架构镜像源。
+
+**macOS（含 Apple Silicon M 系列）**
+
+1. 首次运行若弹出「安装命令行开发者工具」（Xcode Command Line Tools，自带 `python3` 与 `git`），点击**安装**，完成后重新双击 `mac启动控制台.command`。
+2. 若双击 `.command` 被 Gatekeeper 提示「无法打开，因为无法验证开发者」：在 Finder 中**右键点文件 → 打开 → 在弹窗再点「打开」**；或打开「终端」，把文件拖入窗口后回车（等价 `sh mac启动控制台.command`）。
+3. 容器运行时三选一，启动器会自动发现并拉起：
+   - **Kiri**：轻量 Docker 替代（支持 Apple Silicon，默认 vz 虚拟化）。已装 Homebrew 时启动器可执行 `brew install --cask libracoder/kiri/kiri` 自动安装；没有 Homebrew 会打开 <https://runkiri.com/releases/> 下载 Apple Silicon `.dmg`。
+   - **Docker Desktop / OrbStack / Colima**：已安装则直接 `open` 拉起；已配置的 `docker context` 与 `~/.docker/run/docker.sock`、`~/.kiri/run/docker.sock`、`~/.orbstack/run/docker.sock`、`~/.colima/*/docker.sock` 都会被探测。
+4. Frigate 官方镜像为多架构 OCI 镜像，含原生 `linux/arm64`，M 系列可原生运行；个别仅提供 `amd64` 的镜像可在支持 Rosetta 的运行时上模拟运行（启动器会按探测到的架构选择，必要时回退）。
+5. 若启动失败，可在「终端」进入项目目录运行 `python3 bin/docker_runtime.py`，把完整诊断输出回传排查。
+
+**自提权（不会整体以管理员身份运行）**
+只有在需要启动系统服务或安装系统级软件时才请求授权：Windows 走 UAC（`bootstrap_env.ps1`），macOS 走 `osascript` 系统授权框，Linux 走 `sudo`。启动器主进程始终以当前用户运行，避免 `HOME`、Docker socket 与录像/配置文件属主混乱。
+
+**换行符策略（解决 ZIP 解压后 `.sh/.command` 出现 `^M`、或更新时整文件冲突）**
+仓库通过 `.gitattributes` 统一：`*.sh`、`*.command`、`*.py`、`*.ps1`、`*.yml`、`*.json`、`*.md` 等使用 LF；Windows 的 `*.cmd` / `*.bat` 保留 CRLF（cmd.exe 兼容）。macOS/Linux 启动时还会对入口脚本做一次 LF 自愈。ZIP 由 GitHub 按 Git 中的换行符打包，正常解压即可直接运行；若从 Windows 拷贝导致 `.command` 带 `^M`，可执行 `sed -i '' 's/\r$//' mac启动控制台.command`（macOS）或 `sed -i 's/\r$//' linux启动控制台.sh`（Linux）。
 
 ### 界面操作
 
@@ -129,41 +159,48 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 5. 每次启动控制台都是全新状态：考生段、考务信息、批次与「已保存的录像」列表清空；上一次的导出文件会自动归档到 `bin/data/previous_runs/`，不在本次界面显示。
 6. 需要批量对号时，在「考务与批量导出」上传考序表、扫描手动素材、导出本场或整天；进入「人工校对页」可预览视频、修改起止时间、合并/拆分分段、标记缺考/补录；在「自动更新与系统状态」或报告卡片可打开 `/report` 打印/下载/保存完整性报告。
 
-### 已验证平台
+### 验证状态（截至 2026-12-30）
 
-| 平台 | 验证结果 |
+| 平台 | 本次实测结果 |
 | :--- | :--- |
-| Windows 11（ROG） | Docker Desktop + Frigate 0.18.4；USB2.0 FHD UVC WebCam 1920×1080@30 MJPEG + 麦克风；开始考试 → 录制 → 停止 → 自动导出 mp4（H.264 + AAC）通过 |
-| ArchBook（Arch Linux + KDE） | V4L2 + VAAPI 硬编 + RTSP；整场录制与导出通过 |
-| Intel MacBook Air | AVFoundation + VideoToolbox；完整链路通过 |
-| Apple Silicon MacBook Air（macOS 27 + Kiri） | arm64 工具链 + Kiri Docker + 镜像导入；完整链路通过 |
+| Windows 11（ROG ZEPHYRUS，Docker 29.10.2 / Frigate 0.18.4） | `py_compile`、`launcher status`、`update.py --on-start/--check`、`tools_bootstrap check`、`docker_runtime` 诊断通过；Frigate 容器与控制台在 ROG 持续运行；全新 GitHub ZIP 解压副本首次关联到最新提交、`git status` 干净，`.cmd` 为 CRLF、`.sh/.command` 为 LF 且带可执行位；安全解压单元测试通过。历史完整考试「录制 → 停止 → 自动导出 mp4（H.264 + AAC）」链路曾在本机通过 |
+| Linux（Ubuntu 22.04 x86_64 云主机，无 Docker） | `py_compile`（Python 3.12）、四个入口 `sh -n`/`bash -n` 通过；无 Docker 时 `docker_runtime.py` 优雅诊断（rc=1，不抛异常）；`tools_bootstrap ensure` 实测下载并解压 mediamtx 1.23.0（28 MB，每 10% 进度）后复检全绿；`update.py --check` 完整输出 JSON（rc=0）；tar.gz 解压版首次关联到最新提交且工作区干净；`elevate` 的 sudo 通道验证通过。**未接摄像头、未运行容器与采集** |
+| macOS Apple Silicon（M5 / macOS 27，用户机 yezi） | **尚未在 macOS 实机验证**。已完成 arm64 适配与静态检查：Frigate 多架构镜像含 `linux/arm64`、Kiri / Docker Desktop / OrbStack / Colima 发现与拉起、Xcode 命令行工具引导、`.command` 为 LF 且带 755 位、自提权通道。需真机按上文「macOS」步骤操作，并回传 `python3 bin/docker_runtime.py` 诊断 |
+| Intel MacBook Air / ArchBook（历史记录） | 旧版曾记录 AVFoundation + VideoToolbox / V4L2 + VAAPI 整场录制导出通过；当前环境无法复核，且 ArchBook 已改为 Arch Linux 双系统，列为**待复测** |
+
+> 说明：本项目为跨平台项目，每次修改后应在 Windows、Linux、macOS 三端分别实机测试；在缺少 macOS 环境时，本文档会明确标注「macOS 未实机验证」，不以静态检查代替真机结论。
 
 ## 目录结构
 
 ```
 exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_plugin）
-├─ Windows启动控制台.cmd / Windows停止控制台.cmd           Windows 双击入口
-├─ linux启动控制台.sh / linux停止控制台.sh              Linux 入口
-├─ mac启动控制台.command / mac停止控制台.command    macOS 双击入口
+├─ Windows启动控制台.cmd / Windows停止控制台.cmd           Windows 双击入口（CRLF）
+├─ linux启动控制台.sh / linux停止控制台.sh              Linux 入口（LF，755）
+├─ mac启动控制台.command / mac停止控制台.command    macOS 双击入口（LF，755）
+├─ .gitattributes           换行符策略（脚本 LF / .cmd 保留 CRLF）与二进制标记
 ├─ README.md                 项目说明（GitHub 首页展示）
 └─ bin/                       运行必需程序、工具与内部目录
    ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
+   ├─ docker_runtime.py       容器运行时发现 / 拉起 / 架构探测（Docker/Kiri/OrbStack/Colima）
+   ├─ tools_bootstrap.py      ffmpeg / ffprobe / mediamtx / git / python 版本检查与便携补齐
+   ├─ progress.py             下载 / 拉取实时进度条、流式校验与多源回退
+   ├─ elevate.py              按需提权（Windows UAC / macOS osascript / Linux sudo）
    ├─ preflight.py            考场机离线预检（目录 / 工具 / Docker / 镜像 / 磁盘 / 设备 / exam_zone）
-   ├─ update.py               自动更新与环境补齐（GitHub→Gitee / Docker / 镜像）
+   ├─ update.py               首次关联源码 + 自动更新 + 镜像/工具编排（GitHub→加速→Gitee）
    ├─ smoke_test.py           考试链路自动冒烟（录制→停止→导出→ffprobe 校验）
    ├─ make_offline_bundle.py  离线部署包生成
    ├─ server/app.py           控制台后端（Python 标准库）
    ├─ docker-compose.yml      Frigate 容器（挂载 ./data/config、./recordings）
    ├─ frontend/               自制前端（index.html / review.html，单文件）
-   ├─ data/                   运行数据
-   │  ├─ config/config.yaml   Frigate 配置（由后端生成并保留已画的 exam_zone）
-   │  ├─ config/mediamtx.yml  mediamtx 配置（RTSP :18554）
+   ├─ data/                   运行数据（多数不进 git，首次从 .example 复制）
+   │  ├─ config/config.yaml(.example)   Frigate 配置（实际文件不进 git，保留已画的 exam_zone）
+   │  ├─ config/mediamtx.yml(.example)  mediamtx 配置（RTSP :18554）
    │  └─ settings.json / 日志 / pid / 考务与批次状态 / 预留 account.json / update.json
    ├─ exports/                导出成品（手动片段在 exports/manual/）
    ├─ recordings/             原始录制（Frigate /media/frigate）
    ├─ docs/                   操作记录、部署、操作卡、验收清单、账号协议
    ├─ skills/                 多设备通用 SKILL
-   └─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python（不进 git）
+   └─ tools/                  ffmpeg / ffprobe / mediamtx / Windows 便携 python 与 git（不进 git）
 ```
 
 ## 接口速查
@@ -199,14 +236,17 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 | [bin/docs/稳定性验收清单.md](bin/docs/稳定性验收清单.md) | 自动冒烟、60 分钟连续录制与异常场景验收 |
 | [bin/docs/账号与考场信息下发协议.md](bin/docs/账号与考场信息下发协议.md) | 预留账号功能的前后端接口与未来服务端协议 |
 | [bin/docs/操作步骤与命令记录.md](bin/docs/操作步骤与命令记录.md) | 全流程安装、踩坑与修复记录 |
-| [bin/docs/自动更新与异常恢复.md](bin/docs/自动更新与异常恢复.md) | 自动更新（GitHub→Gitee）、环境自补齐、考前自检、断点恢复、考试报告与人工校对说明 |
+| [bin/docs/自动更新与异常恢复.md](bin/docs/自动更新与异常恢复.md) | 自动更新（GitHub→加速→Gitee）、首次关联源码、环境自补齐、考前自检、断点恢复、考试报告与人工校对说明 |
 | [bin/skills/frigate-exam-recorder/SKILL.md](bin/skills/frigate-exam-recorder/SKILL.md) | 多设备通用 SKILL（自检、摄像头、启动、导出、排查） |
 
 ## 已知限制与后续
 
+- **macOS 尚未实机验证**：当前开发与自动化测试在 Windows 11 与 Linux（Ubuntu）完成，Apple Silicon macOS 的容器运行时拉起、USB 摄像头（AVFoundation）、VideoToolbox 硬编与 Gatekeeper 流程仍需真机确认；Kiri 为第三方轻量运行时，首次启动可能需要在其图形界面完成授权或初始化。
 - **多摄像头同时接入未做**：当前支持多摄像头枚举后选一个，切换会重启采集；原始需求只要求可枚举选择。
 - **自动识别考生 = 画面内有人分段**：基于 Frigate `person + exam_zone` 自动分段，不包含人脸/身份识别；身份对号靠考序表与人工校对页。
 - **账号与考场信息下发为预留占位**：`ACCOUNT_FEATURE_ENABLED = False`，未接真实服务端；协议见 `bin/docs/账号与考场信息下发协议.md`。
 - **硬件编码差异**：Linux 优先 VAAPI，macOS 用 VideoToolbox，Windows 在 WSL2 下用 libx264 veryfast。
 - **`exam_zone` 默认整幅画面**：考前需在 Frigate 界面按实际考场画框；画好后重写配置、改分辨率都会自动保留坐标，预检脚本会提示是否仍为默认值。
-- **`bin/tools/` 与 Frigate 镜像不随 git 分发**：离线机通过 `bin/make_offline_bundle.py --with-image` 生成部署包，目标机 `docker load` 后即可运行。
+- **`bin/tools/` 与 Frigate 镜像不随 git 分发**：首次启动联网补齐便携工具；离线机通过 `bin/make_offline_bundle.py --with-image` 生成部署包，目标机 `docker load` 后即可运行。
+- **首次关联与更新依赖网络**：ZIP 解压版首次关联源码需要能访问 GitHub（或加速代理 / Gitee）；若所有源码源均不可达，会保留当前压缩包版本继续启动，不影响本机已具备的容器与录像功能。
+- **本地改动的更新策略**：自动更新只暂存已跟踪文件的真实改动（未跟踪的 `bin/tools`、`bin/data`、录像、导出不受影响），改动会先导出 patch 到 `bin/data/backup/local-changes-<时间戳>.patch` 再 `git stash`；更新后恢复冲突时以远程版本为准，原改动保留在 `git stash` 与备份 patch 中，可手动找回。
