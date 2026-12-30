@@ -38,6 +38,7 @@ PROJECT_ROOT = ROOT.parent                      # 仓库根目录（仅保留 bi
 DATA = ROOT / "data"                            # 运行期数据统一收在 bin/data，不暴露在根目录
 SERVER_PID = DATA / "server.pid"
 CAPTURE_PID = DATA / "capture.pid"
+MEDIAMTX_PID = DATA / "mediamtx.pid"
 PORT = 8899
 URL = f"http://127.0.0.1:{PORT}"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
@@ -347,6 +348,73 @@ def spawn_image_refresh():
         pass
 
 
+def sync_frigate_admin_password():
+    """首次创建 Frigate 数据库时，把随机生成的管理员密码同步为控制台设置中的密码。"""
+    import http.cookiejar
+    import ssl
+
+    pwd = "admin12345678"
+    settings_path = DATA / "settings.json"
+    try:
+        if settings_path.exists():
+            st = json.loads(settings_path.read_text(encoding="utf-8"))
+            pwd = str((st.get("frigate") or {}).get("password") or pwd)
+    except Exception:
+        pass
+    if len(pwd) < 12:
+        return
+
+    deadline = time.time() + 90
+    gen_pw = None
+    while time.time() < deadline:
+        r = run(["docker", "logs", "frigate"], timeout=15)
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        found = re.findall(r"Password:\s*([0-9a-f]{32})", text)
+        if found:
+            gen_pw = found[-1]
+            break
+        time.sleep(2)
+    if not gen_pw:
+        return
+
+    ctx = ssl._create_unverified_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+    base = "https://localhost:8971"
+    logged_in = False
+    while time.time() < deadline:
+        try:
+            req = urllib.request.Request(
+                base + "/api/login",
+                data=json.dumps({"user": "admin", "password": gen_pw}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=5) as resp:
+                if resp.status == 200:
+                    logged_in = True
+                    break
+        except Exception:
+            time.sleep(2)
+    if not logged_in:
+        return
+
+    try:
+        req = urllib.request.Request(
+            base + "/api/users/admin/password",
+            data=json.dumps({"password": pwd}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with opener.open(req, timeout=10) as resp:
+            if resp.status == 200:
+                ui.ok("已初始化 Frigate 管理员密码")
+    except Exception as e:
+        ui.warn("初始化 Frigate 管理员密码失败：" + str(e)[:120])
+
+
 def cmd_start(args):
     ui.banner("考试录像控制台", "跨平台启动器 · exam_record_frigate_plugin")
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
@@ -380,12 +448,15 @@ def cmd_start(args):
 
     env = os.environ.copy()
     env["FRIGATE_IMAGE"] = img
+    fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
     r = compose_up(comp, env)
     if r.returncode != 0:
         ui.error("Frigate 容器启动失败")
         ui.info((r.stderr or r.stdout or "").strip()[-600:])
         return 1
     ui.ok("Frigate 容器已启动")
+    if fresh_frigate_db:
+        sync_frigate_admin_password()
 
     ui.step(3, 4, "启动控制台服务")
     start_server()
@@ -453,6 +524,7 @@ def cmd_stop(args):
     except Exception:
         pass
     kill_pid_file(CAPTURE_PID)
+    kill_pid_file(MEDIAMTX_PID)
     kill_pid_file(SERVER_PID)
     ui.ok("已停止采集与控制台服务")
     if "--all" in args:
