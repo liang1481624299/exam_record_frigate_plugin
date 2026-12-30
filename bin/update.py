@@ -183,7 +183,7 @@ def git_update(cfg, log):
         urls.append(("Gitee", cfg["gitee_url"]))
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=8"
+    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=4"
     errs = []
     for name, url in urls:
         if not network_reachable(url):
@@ -191,16 +191,16 @@ def git_update(cfg, log):
             log(f"[更新] {name} 网络不可达，跳过")
             continue
         log(f"[更新] 尝试从 {name} 获取最新代码: {url}")
-        r = run(["git", "fetch", "--quiet", url, "main"], timeout=25, env=env, cwd=PROJECT_ROOT)
+        r = run(["git", "fetch", "--quiet", url, "main"], timeout=6, env=env, cwd=PROJECT_ROOT)
         if r.returncode != 0:
             msg = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["拉取失败"]
             errs.append(f"{name}: {msg[0][:160]}")
-            log(f"[更新] {name} 拉取失败，尝试下一个源")
+            log(f"[更新] {name} 拉取超时/失败，尝试下一个源")
             continue
         new = run(["git", "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
         new_commit = (new.stdout or "").strip()
         if new_commit and new_commit != old_full:
-            m = run(["git", "merge", "--ff-only", "FETCH_HEAD"], timeout=20, cwd=PROJECT_ROOT)
+            m = run(["git", "merge", "--ff-only", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
             if m.returncode != 0:
                 errs.append(f"{name}: 无法快进合并：{(m.stderr or m.stdout or '').strip()[:160]}")
                 log(f"[更新] {name} 无法快进合并")
@@ -295,7 +295,7 @@ def network_reachable(url):
             host = url.split("://", 1)[1].split("/", 1)[0].split("@")[-1].split(":")[0]
         else:
             host = url.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
-        with socket.create_connection((host, 443), timeout=3):
+        with socket.create_connection((host, 443), timeout=2):
             return True
     except Exception:
         return False

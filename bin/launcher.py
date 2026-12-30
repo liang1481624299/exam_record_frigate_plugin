@@ -3,7 +3,8 @@
 """exam_record_frigate_plugin 跨平台启动主程序（Windows / Linux / macOS 通用）
 
 用法：
-    python launcher.py start [--capture]   自动更新/补齐环境 → 启动 Frigate 容器 + 控制台服务(8899)，并打开浏览器
+    python launcher.py start               自动更新/补齐环境 → 启动 Frigate 容器 + 控制台服务(8899) + 采集，并打开浏览器
+    python launcher.py start --no-capture  启动 Frigate 容器 + 控制台服务，不自动启动采集
     python launcher.py stop [--all]        停止采集与控制台服务（--all 同时停 Frigate 容器）
     python launcher.py status              查看运行状态
 
@@ -222,8 +223,8 @@ def run_auto_update():
     upd = ROOT / "update.py"
     if not upd.exists():
         return
-    print("[0/3] 自动更新与环境检查（GitHub / Gitee · Docker）...")
-    r = run([sys.executable, str(upd), "--on-start"], timeout=420)
+    print("[0/3] 检查环境与自动更新（网络不通会自动跳过，不阻塞启动）...", flush=True)
+    r = run([sys.executable, str(upd), "--on-start"], timeout=60)
     lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]
     for line in lines[-8:]:
         print("      " + line)
@@ -280,25 +281,55 @@ def cmd_start(args):
     print("[2/3] 启动控制台服务...")
     start_server()
     if not wait_port(PORT, 25):
-        print("[错误] 控制台服务未能在 8899 端口启动，请查看 data/server.err.log")
+        print("[错误] 控制台服务未能在 8899 端口启动，请查看 bin/data/server.err.log")
         return 1
 
-    if "--capture" in args:
+    if "--no-capture" not in args:
         try:
             res = api_post("/api/capture/start")
-            print("      采集:", res.get("message") or res)
+            print("      采集:", res.get("message") or res, flush=True)
         except Exception as e:
-            print("      [警告] 启动采集失败:", e)
+            print("      [警告] 启动采集失败:", e, flush=True)
 
-    print(f"[3/3] 控制台就绪: {URL}")
+    print(f"[3/3] 控制台就绪: {URL}", flush=True)
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
         spawn_image_refresh()
     if os.environ.get("FRIGATE_NO_BROWSER") not in ("1", "true", "True"):
+        if open_browser(URL):
+            print("      已打开控制台页面；若浏览器没有弹出，请手动访问 " + URL, flush=True)
+        else:
+            print("      [提示] 未能自动打开浏览器，请手动访问 " + URL, flush=True)
+    return 0
+
+
+def open_browser(url):
+    """在桌面环境下打开默认浏览器，避免终端结束后子进程被一起关闭。"""
+    if IS_WIN:
         try:
-            webbrowser.open(URL)
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True
         except Exception:
             pass
-    return 0
+    elif IS_MAC:
+        try:
+            if run(["open", url], timeout=10).returncode == 0:
+                return True
+        except Exception:
+            pass
+    else:
+        for cmd in (["xdg-open", url], ["gio", "open", url]):
+            try:
+                subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                return True
+            except FileNotFoundError:
+                continue
+            except Exception:
+                continue
+    try:
+        return bool(webbrowser.open(url, new=2))
+    except Exception:
+        return False
 
 
 def cmd_stop(args):

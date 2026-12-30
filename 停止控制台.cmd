@@ -11,5 +11,5 @@ if not exist "%ROOT%\bin\tools\python\python.exe" (
   )
 )
 set "PY=%ROOT%\bin\tools\python\python.exe"
-"%PY%" "%ROOT%\bin\launcher.py" stop %*
+"%PY%" "%ROOT%\bin\launcher.py" stop --all %*
 if errorlevel 1 pause

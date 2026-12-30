@@ -8,4 +8,11 @@ if ! command -v "$PY" >/dev/null 2>&1; then
   echo "[错误] 未找到 python3，请使用含便携运行时的离线包，或先安装 python3。"
   exit 1
 fi
-exec "$PY" bin/launcher.py stop "$@"
+"$PY" bin/launcher.py stop --all "$@"
+RC=$?
+if [ $RC -ne 0 ]; then
+  echo
+  echo "[错误] 停止失败，退出码 $RC。"
+  if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
+fi
+exit $RC

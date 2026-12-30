@@ -3,6 +3,7 @@ chcp 65001 >nul
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 echo [env] 环境自检（Docker / WSL）...
+echo [启动] 自检通过后将自动启动 Frigate、控制台与采集，并打开浏览器...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\bootstrap_env.ps1"
 set "ENV_RC=%ERRORLEVEL%"
 if "%ENV_RC%"=="3010" (
@@ -26,5 +27,5 @@ if not exist "%ROOT%\bin\tools\python\python.exe" (
   )
 )
 set "PY=%ROOT%\bin\tools\python\python.exe"
-"%PY%" "%ROOT%\bin\launcher.py" start %*
+"%PY%" "%ROOT%\bin\launcher.py" start --capture %*
 if errorlevel 1 pause
