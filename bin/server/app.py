@@ -130,6 +130,7 @@ SELFCHECK_FILE = SELFCHECK_DIR / "test.mp4"
 SELFCHECK_RESULT = SELFCHECK_DIR / "result.json"
 CAPTURE_LOG = DATA_DIR / "capture.log"
 MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
+CAPTURE_STATUS_FILE = DATA_DIR / "capture_status.json"
 CAPTURE_PID = DATA_DIR / "capture.pid"
 MEDIAMTX_PID = DATA_DIR / "mediamtx.pid"
 PORT = int(os.environ.get("EXAM_PORT", "8899"))
@@ -468,17 +469,22 @@ def capture_encoder_candidates(st):
     return plan
 
 
-def build_capture_args(st, encoder=None, default_format=False):
+def build_capture_args(st, encoder=None, default_format=False, with_audio=None):
     """按平台生成采集参数（Windows: dshow / Linux: v4l2(+pulse/tcp/alsa) / macOS: avfoundation）。
 
-    default_format=True 时 macOS 不强制分辨率/帧率/像素格式，交给 avfoundation 设备默认值，
+    default_format=True 时不强制分辨率/帧率/像素格式，交给设备默认值，
     用于外接采集卡/相机不支持所选格式时的兼容回退。
+    Windows 上视频与麦克风拆成两个 dshow 输入，避免复合 USB 摄像头
+    （如 DEMO1）在同一条 dshow 图里连接音视频引脚时报 RenderStream 失败。
     """
     ff = str(FFMPEG)
     w, h = int(st["width"]), int(st["height"])
     fps = int(st.get("fps", 30))
     codec = (st.get("input_codec") or "").lower()
-    audio_dev = st.get("audio_device") if (st.get("audio_enabled") and st.get("audio_device")) else None
+    want_audio = bool(st.get("audio_enabled") and st.get("audio_device"))
+    if with_audio is None:
+        with_audio = want_audio
+    audio_dev = st.get("audio_device") if with_audio else None
     if not encoder:
         plan = capture_encoder_candidates(st)
         encoder = plan[0] if plan else "libx264"
@@ -491,10 +497,14 @@ def build_capture_args(st, encoder=None, default_format=False):
 
     if IS_WIN:
         args += ["-f", "dshow", "-rtbufsize", "512M"]
-        if codec in ("mjpeg", "mjpg"):
-            args += ["-vcodec", "mjpeg"]
-        args += ["-video_size", f"{w}x{h}", "-framerate", str(fps)]
-        args += ["-i", _device_expr(st["video_device"], audio_dev)]
+        if not default_format:
+            if codec in ("mjpeg", "mjpg"):
+                args += ["-vcodec", "mjpeg"]
+            args += ["-video_size", f"{w}x{h}", "-framerate", str(fps)]
+        args += ["-i", f"video={st['video_device']}"]
+        if audio_dev:
+            args += ["-f", "dshow", "-rtbufsize", "64M", "-i", f"audio={audio_dev}"]
+            args += ["-map", "0:v:0", "-map", "1:a:0"]
     elif IS_MAC:
         args += ["-f", "avfoundation"]
         if not default_format:
@@ -550,41 +560,161 @@ def build_capture_args(st, encoder=None, default_format=False):
     return args
 
 
+def _save_capture_status(**kw):
+    try:
+        data = {"ts": time.time()}
+        data.update(kw)
+        CAPTURE_STATUS_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_capture_status():
+    try:
+        if CAPTURE_STATUS_FILE.exists():
+            data = json.loads(CAPTURE_STATUS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _mediamtx_log_pos():
+    try:
+        return MEDIAMTX_LOG.stat().st_size
+    except Exception:
+        return 0
+
+
+def _read_from(path, pos):
+    try:
+        with open(path, "rb") as f:
+            f.seek(pos)
+            return f.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _wait_capture_publishing(p, log_pos, timeout=10.0):
+    """确认 FFmpeg 已真正推流到 MediaMTX 的 exam 路径，而不只是进程还活着。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if p.poll() is not None:
+            return False
+        try:
+            with open(MEDIAMTX_LOG, "rb") as f:
+                f.seek(log_pos)
+                chunk = f.read().decode("utf-8", "replace")
+            if "is publishing to path 'exam'" in chunk:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def _friendly_capture_error(raw):
+    """把 FFmpeg/DirectShow 的英文报错压成用户能照着处理的短句。"""
+    low = (raw or "").lower()
+    if "could not find video device" in low:
+        return "找不到所选摄像头，请重新插拔 USB 后点「重新识别」再选择"
+    if "could not find audio device" in low:
+        return "找不到所选麦克风，请更换麦克风或关闭录音开关"
+    if "renderstream" in low or "connect pins" in low or "pin" in low:
+        return "摄像头打不开（DirectShow 引脚连接失败），请重新插拔摄像头或换一个 USB 口后再试"
+    if "device is busy" in low or "already in use" in low:
+        return "摄像头正被其他程序占用，请关闭相机/会议/OBS 等程序后重试"
+    if "bindtoobject" in low:
+        return "摄像头设备连接不稳定，请重新插拔 USB 后重试"
+    if "real-time buffer" in low:
+        return "摄像头画面读取超时，请换 USB 口或降低分辨率后重试"
+    if "permission" in low or "access is denied" in low:
+        return "系统拒绝访问摄像头，请在 Windows 隐私设置中允许摄像头访问"
+    raw = " ".join((raw or "").split())
+    return raw[:220] if raw else "未知错误"
+
+
 def start_capture(st=None):
     with _lock:
         st = st or load_settings()
         if not st.get("video_device"):
-            return False, "尚未选择摄像头"
+            msg = "尚未选择摄像头"
+            _save_capture_status(ok=False, error=msg)
+            return False, msg
         if not _bin_exists(FFMPEG):
-            return False, f"找不到 ffmpeg（{FFMPEG}）"
+            msg = f"找不到 ffmpeg（{FFMPEG}）"
+            _save_capture_status(ok=False, error=msg)
+            return False, msg
         if not _bin_exists(MEDIAMTX):
-            return False, f"找不到 mediamtx（{MEDIAMTX}）"
+            msg = f"找不到 mediamtx（{MEDIAMTX}）"
+            _save_capture_status(ok=False, error=msg)
+            return False, msg
         if not ensure_mediamtx():
-            return False, "mediamtx 启动失败（RTSP 端口未监听）"
+            msg = "mediamtx 启动失败（RTSP 端口未监听）"
+            _save_capture_status(ok=False, error=msg)
+            return False, msg
         plan = capture_encoder_candidates(st)
         if not plan:
-            return False, "当前设置为仅硬件编码，但未检测到可用硬件编码器；请改为「自动」或「软件编码」"
+            msg = "当前设置为仅硬件编码，但未检测到可用硬件编码器；请改为「自动」或「软件编码」"
+            _save_capture_status(ok=False, error=msg)
+            return False, msg
+
+        want_audio = bool(st.get("audio_enabled") and st.get("audio_device"))
+        # 依次尝试的采集组合：保持用户设置优先，失败后自动降级以保住画面链路。
+        # Windows 上尤其需要「去掉麦克风」和「设备默认格式」两档回退：
+        # DEMO1 这类复合 USB 摄像头在指定 1080p MJPEG 或同时打开自带麦克风时，
+        # 容易出现 RenderStream / 引脚连接失败。
+        profiles = [{"default_format": False, "with_audio": want_audio}]
+        if IS_WIN:
+            if want_audio:
+                profiles.append({"default_format": False, "with_audio": False})
+            profiles.append({"default_format": True, "with_audio": want_audio})
+            if want_audio:
+                profiles.append({"default_format": True, "with_audio": False})
+        elif IS_MAC:
+            profiles.append({"default_format": True, "with_audio": want_audio})
+
         last_err = ""
-        # macOS 外接采集卡/相机可能不支持指定分辨率或 nv12 像素格式：
-        # 第一轮按设置参数尝试；全部失败且日志指向格式问题时，用设备默认格式再试一轮。
-        for fmt_round in (False, True):
-            if fmt_round and not IS_MAC:
-                break
+        bad_encoders = set()
+        # 编码器自身不可用（如无 NVIDIA 显卡却先试了 h264_nvenc）与设备/格式错误要分开处理
+        enc_err_keys = ("nvenc", "nvcuda", "qsv", "mfx", "amf", "d3d11", "cuda",
+                        "videotoolbox", "vaapi", "libx264", "unknown encoder",
+                        "error while opening encoder", "encoder")
+        device_err_keys = ("renderstream", "could not find video device",
+                           "could not find audio device", "bindtoobject", "pin",
+                           "device is busy", "real-time buffer", "not supported",
+                           "invalid argument", "could not configure", "video_size",
+                           "pixel format", "does not support", "failed to set",
+                           "no such device", "could not open", "cannot open",
+                           "error opening input", "i/o error", "audio", "dshow")
+
+        for profile in profiles:
+            fmt_round = bool(profile.get("default_format"))
+            use_audio = bool(profile.get("with_audio"))
+            tried_any = False
+            device_failed = False
             for idx, enc in enumerate(plan):
+                if enc in bad_encoders:
+                    continue
+                tried_any = True
                 stop_capture()
                 time.sleep(0.6)
                 log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
-                args = build_capture_args(st, encoder=enc, default_format=fmt_round)
+                args = build_capture_args(st, encoder=enc, default_format=fmt_round,
+                                          with_audio=use_audio)
+                log_pos = _mediamtx_log_pos()
                 p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log,
                                      cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
                 log.close()
                 CAPTURE_PID.write_text(str(p.pid))
-                time.sleep(1.6)
-                if p.poll() is None:
+                published = _wait_capture_publishing(p, log_pos, timeout=10.0)
+                if published and p.poll() is None:
                     if not tcp_open(RTSP_PORT):
                         stop_capture()
                         last_err = f"{enc}: RTSP 转发端口 {RTSP_PORT} 未监听（mediamtx 中间层中断）"
-                        continue
+                        device_failed = True
+                        break
                     if str(st.get("last_encoder") or "") != enc:
                         st["last_encoder"] = enc
                         try:
@@ -592,28 +722,51 @@ def start_capture(st=None):
                         except Exception:
                             pass
                     notes = []
+                    warning = ""
                     if idx > 0:
                         notes.append("硬件编码不可用，已自动回退软件编码")
                     if fmt_round:
                         notes.append("所选分辨率/格式不被设备支持，已改用设备默认格式")
+                    if want_audio and not use_audio:
+                        warning = "麦克风不可用，已自动改为仅采集画面；请更换麦克风或在设备设置关闭录音"
+                        notes.append(warning)
                     fallback = ("（" + "；".join(notes) + "）") if notes else ""
-                    return True, f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
+                    msg = f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
+                    _save_capture_status(ok=True, warning=warning, encoder=enc)
+                    return True, msg
+                if p.poll() is None:
+                    stop_capture()
+                    tail = _read_from(MEDIAMTX_LOG, log_pos)[-300:].strip()
+                    last_err = f"{enc}: FFmpeg 已启动但未向 MediaMTX 发布 RTSP 流" + (f"（{tail}）" if tail else "")
+                    device_failed = True
+                    break
                 tail = read_log_tail(CAPTURE_LOG, 8)
                 last_err = f"{enc}: {tail}"
+                low = (tail or "").lower()
                 try:
                     if CAPTURE_PID.exists() and int(CAPTURE_PID.read_text().strip()) == p.pid:
                         CAPTURE_PID.unlink(missing_ok=True)
                 except Exception:
                     pass
-            if IS_MAC and not fmt_round:
+                if any(k in low for k in enc_err_keys) and not any(k in low for k in device_err_keys):
+                    bad_encoders.add(enc)
+                    continue
+                # 设备/格式/麦克风错误：换编码器无用，直接进入下一个采集组合
+                device_failed = True
+                break
+            if IS_MAC and fmt_round is False and device_failed:
                 low = (last_err or "").lower()
-                if any(k in low for k in (
+                if not any(k in low for k in (
                         "not supported", "invalid argument", "could not configure",
                         "video_size", "pixel format", "does not support",
                         "failed to set", "no such")):
-                    continue
-            break
-        return False, "采集进程启动后立即退出：" + last_err
+                    break
+            if not tried_any:
+                break
+        raw_err = "采集进程启动后立即退出：" + last_err
+        msg = _friendly_capture_error(raw_err)
+        _save_capture_status(ok=False, error=msg, detail=raw_err[-1200:])
+        return False, msg
 
 
 def stop_capture():
@@ -2845,6 +2998,7 @@ def frigate_recording_state(fr_ok=False, camera_fps=None):
 
 def overview():
     s = load_settings()
+    cap_status = load_capture_status()
     info = {
         "settings": s,
         "clock": time.time(),
@@ -2866,9 +3020,18 @@ def overview():
     try:
         if CAPTURE_PID.exists():
             pid = int(CAPTURE_PID.read_text().strip())
-            info["capture"] = {"running": pid_alive(pid), "pid": pid if pid_alive(pid) else None}
+            alive = pid_alive(pid)
+            info["capture"] = {"running": alive, "pid": pid if alive else None}
+            if alive and cap_status.get("ok"):
+                if cap_status.get("warning"):
+                    info["capture"]["warning"] = cap_status["warning"]
+            elif not alive and cap_status.get("ok") is False:
+                info["capture"]["error"] = cap_status.get("error") or ""
     except Exception:
         pass
+    if not info["capture"].get("running") and "error" not in info["capture"] \
+            and cap_status.get("ok") is False:
+        info["capture"]["error"] = cap_status.get("error") or ""
     try:
         du = shutil.disk_usage(str(MEDIA_DIR if MEDIA_DIR.exists() else ROOT))
         gb = 1024 ** 3
@@ -3538,8 +3701,13 @@ def compute_alerts(o):
             add("bad", "disk", f"磁盘空间不足：剩余 {free_gb} GB", "请立即清理磁盘或更换导出目录")
         elif free_gb < 10:
             add("warn", "disk", f"磁盘剩余 {free_gb} GB", "建议清出 10 GB 以上空间")
+    cap = o.get("capture") or {}
+    if not cap.get("running") and cap.get("error"):
+        add("bad", "capture", "摄像头采集启动失败", str(cap.get("error"))[:180])
+    elif cap.get("warning"):
+        add("warn", "audio", "麦克风不可用，当前仅采集画面", str(cap.get("warning"))[:180])
     if phase in ("preparing", "recording"):
-        if not (o.get("capture") or {}).get("running"):
+        if not cap.get("running"):
             add("bad", "capture", "采集程序已停止", "摄像头没有在向录像系统推流")
         if not (o.get("mediamtx") or {}).get("listening"):
             add("bad", "mediamtx", "RTSP 转发服务未监听", "请检查 mediamtx")

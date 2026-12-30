@@ -681,6 +681,25 @@
     padding-top: 6px;
   }
 
+  .settings-apply-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  .settings-apply-bar .hint {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .settings-apply-bar .btn { min-width: 164px; }
+
   /* ---- Live Preview ---- */
   .preview-stage {
     position: relative;
@@ -1946,7 +1965,15 @@
 
     <div class="banner info banner-hidden" id="settings-dirty-banner">
       <svg class="ico ico-18"><use href="#i-info"/></svg>
-      <span>检测到拍摄参数有未应用的修改，请点击右侧「应用拍摄设置」使改动生效。</span>
+      <span>检测到拍摄参数有未应用的修改，请点击上方「应用拍摄设置」使改动生效并开始预览。</span>
+    </div>
+
+    <div class="settings-apply-bar">
+      <span class="hint">选好摄像头和麦克风后，必须点右侧「应用拍摄设置」，采集链路（FFmpeg → MediaMTX → Frigate）才会启动并显示画面。</span>
+      <button class="btn primary" id="btn-apply-top" type="button" onclick="applySettings()">
+        <svg class="ico ico-16"><use href="#i-save"/></svg>
+        <span>应用拍摄设置</span>
+      </button>
     </div>
 
     <div class="two-col">
@@ -2004,9 +2031,9 @@
           <div class="form-row form-push-bottom">
             <label></label>
             <div class="btn-grid-2">
-              <button class="btn primary" id="btn-save-dir" type="button" onclick="saveDir()">
+              <button class="btn" id="btn-save-dir" type="button" onclick="saveDir()">
                 <svg class="ico ico-16"><use href="#i-save"/></svg>
-                <span>保存路径</span>
+                <span>仅保存路径</span>
               </button>
               <button class="btn" type="button" onclick="openFolder()">
                 <svg class="ico ico-16"><use href="#i-folder-open"/></svg>
@@ -2499,9 +2526,8 @@ function readForm() {
 async function applySettings() {
   const body = readForm();
   if (!body.video_device) { toast("请先选择摄像头", "warn"); return; }
-  const btn = $("btn-apply");
-  btn.disabled = true;
-  setBtn(btn, "loader", "正在应用…", true);
+  const btns = [$("btn-apply"), $("btn-apply-top")].filter(Boolean);
+  btns.forEach((b) => { b.disabled = true; setBtn(b, "loader", "正在应用…", true); });
   try {
     const r = await api("/api/apply", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
@@ -2515,8 +2541,7 @@ async function applySettings() {
   } catch (e) {
     toast("应用失败：" + e, "error", 5000);
   }
-  setBtn(btn, "save", "应用拍摄设置", false);
-  btn.disabled = false;
+  btns.forEach((b) => { setBtn(b, "save", "应用拍摄设置", false); b.disabled = false; });
   await refreshOverview();
 }
 
@@ -2559,7 +2584,7 @@ async function saveDir() {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ export_dir: dir, restart_capture: false })
     });
-    if (r.ok) toast("导出路径已保存", "success");
+    if (r.ok) toast("导出路径已保存（摄像头/麦克风设置未改动）", "success");
     else toast("保存失败：" + (r.error || ""), "error", 5000);
   } catch (e) {
     toast("保存失败：" + e, "error", 5000);
@@ -2767,7 +2792,7 @@ function renderExam(ex) {
   if (busy) $("settings-dirty-banner").classList.add("banner-hidden");
   else if (SETTINGS_DIRTY) $("settings-dirty-banner").classList.remove("banner-hidden");
 
-  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "sel-encoder-mode", "chk-audio", "sel-audio", "btn-apply"].forEach((id) => {
+  ["sel-camera", "btn-refresh-cam", "sel-res", "sel-fps", "rng-br", "sel-encoder-mode", "chk-audio", "sel-audio", "btn-apply", "btn-apply-top"].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = busy;
   });
@@ -2986,7 +3011,13 @@ function renderOverview(o) {
   if (!online) {
     $("preview-img").style.display = "none";
     $("preview-empty").style.display = "flex";
-    $("preview-empty-txt").textContent = o.capture.running ? "正在连接画面…" : "等待画面";
+    let hint = o.capture.running ? "正在连接画面…" : "等待画面";
+    if (!o.capture.running && o.capture.error) {
+      const err = String(o.capture.error).replace(/\s+/g, " ").trim();
+      hint = "采集未启动：" + err.slice(0, 140);
+    }
+    $("preview-empty-txt").textContent = hint;
+    $("preview-empty-txt").title = o.capture.error || "";
   }
 }
 
