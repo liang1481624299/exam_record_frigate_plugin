@@ -492,6 +492,58 @@ def docker_ready():
     return False, "未连接到容器运行时"
 
 
+def ensure_wsl_updated(log=print):
+    """Windows：源码更新完成后执行 wsl --update，避免 Docker Desktop 因 WSL 过旧起不来。"""
+    if not IS_WIN:
+        return {"ok": True, "message": "非 Windows，跳过 WSL 更新"}
+    wsl = shutil.which("wsl.exe") or shutil.which("wsl")
+    if not wsl:
+        log("[更新] 未检测到 wsl.exe，跳过 WSL 更新（将由 Docker Desktop 安装流程处理）")
+        return {"ok": False, "message": "未检测到 WSL"}
+
+    def _run_wsl(args, timeout=300):
+        try:
+            r = subprocess.run([wsl] + args, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=timeout,
+                               creationflags=CREATE_NO_WINDOW)
+            text = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+            for line in text.splitlines():
+                line = line.strip()
+                if line:
+                    log("  " + line)
+            return r.returncode
+        except subprocess.TimeoutExpired:
+            log("  wsl " + " ".join(args) + " 超时")
+            return 124
+        except Exception as e:  # noqa: BLE001
+            log("  wsl 执行失败：" + str(e)[:120])
+            return 1
+
+    log("[更新] 更新 WSL（wsl --update），确保 Docker Desktop 可正常启动…")
+    rc = _run_wsl(["--update"])
+    if rc != 0:
+        log(f"  wsl --update 返回 {rc}，尝试 --web-download…")
+        rc = _run_wsl(["--update", "--web-download"])
+    if rc == 0:
+        log("[更新] WSL 已更新")
+        return {"ok": True, "message": "WSL 已更新"}
+
+    # 非管理员终端可能没有权限更新 WSL：按需请求一次提权
+    try:
+        import elevate
+        log("  需要管理员权限更新 WSL，正在请求授权…")
+        rc = elevate.run_admin([wsl, "--update"], timeout=300)
+        if rc != 0:
+            rc = elevate.run_admin([wsl, "--update", "--web-download"], timeout=300)
+        if rc == 0:
+            log("[更新] WSL 已更新（管理员）")
+            return {"ok": True, "message": "WSL 已更新（管理员）"}
+    except Exception as e:  # noqa: BLE001
+        log("  提权更新 WSL 失败：" + str(e)[:120])
+    log("[警告] WSL 更新未成功（可能是网络或已是最新），继续尝试启动 Docker")
+    return {"ok": False, "message": "WSL 更新失败"}
+
+
 def ensure_docker(cfg, log):
     out = {"ok": False, "started": False, "message": ""}
     if not cfg.get("auto_start_docker", True):
@@ -641,6 +693,10 @@ def run_on_start(log, manual=False):
     if gi.get("updated"):
         status["restart_required"] = True
         status["errors"].append("代码已更新，请重启控制台使新后端生效")
+
+    # Windows：源码更新完成后再更新 WSL，否则 Docker Desktop 可能因 WSL 过旧无法启动
+    if IS_WIN:
+        status["wsl"] = ensure_wsl_updated(log)
 
     # 工具版本检查与缺失补齐：FFmpeg 走 npmmirror 高速镜像，避免慢速源卡住
     try:
