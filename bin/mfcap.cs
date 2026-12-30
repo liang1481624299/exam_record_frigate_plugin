@@ -156,64 +156,80 @@ class MfCap
             Console.Error.WriteLine("mfcap: opened " + pick.FriendlyName.Trim() + " " + pick.Width + "x" + pick.Height + " src=" + pick.SourceSubtype);
 
             reader = WaitOp(cap.CreateFrameReaderAsync(pick.Source));
-            var st = WaitOp(reader.StartAsync());
-            if (st != MediaFrameReaderStartStatus.Success)
-                throw new Exception("frame reader start failed: " + st);
-
             var stdout = Console.OpenStandardOutput();
             byte[] buf = null;
             long lastTicks = -1;
-            var first = System.Diagnostics.Stopwatch.StartNew();
+            bool sawFrame = false;
+            string cbErr = null;
+            var writeLock = new object();
+            int frameBusy = 0; int evCount=0, nullCount=0, sameCount=0, writeCount=0, skipBusy=0;
             var lastFrame = System.Diagnostics.Stopwatch.StartNew();
+            reader.FrameArrived += (sender, evArgs) =>
+            {
+                // 上一次取帧/写管道尚未结束时，不能再并发调用 TryAcquireLatestFrame（会导致底层访问冲突崩溃）
+                Interlocked.Increment(ref evCount); if (Interlocked.CompareExchange(ref frameBusy, 1, 0) != 0) { Interlocked.Increment(ref skipBusy); return; }
+                try
+                {
+                    using (var frame = sender.TryAcquireLatestFrame())
+                    {
+                        if (frame == null) { Interlocked.Increment(ref nullCount); return; }
+                        long ticks = frame.SystemRelativeTime.HasValue ? frame.SystemRelativeTime.Value.Ticks : DateTime.UtcNow.Ticks;
+                        if (ticks == lastTicks) { Interlocked.Increment(ref sameCount); return; }
+                        lastTicks = ticks;
+                        var bmf = frame.BufferMediaFrame;
+                        if (bmf == null || bmf.Buffer == null) return;
+                        var fmt = frame.Format;
+                        if (fmt == null || !string.Equals(fmt.Subtype, "NV12", StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("unexpected frame format: " + (fmt == null ? "null" : fmt.Subtype));
+                        int len = (int)bmf.Buffer.Length;
+                        lock (writeLock)
+                        {
+                            if (buf == null || buf.Length != len)
+                            {
+                                int expect = pick.Width * pick.Height * 3 / 2;
+                                if (len != expect)
+                                    throw new Exception("unexpected NV12 frame length " + len + " (expected " + expect + ")");
+                                buf = new byte[len];
+                            }
+                            using (var dr = DataReader.FromBuffer(bmf.Buffer))
+                            {
+                                dr.ReadBytes(buf);
+                            }
+                            stdout.Write(buf, 0, len);
+                            stdout.Flush();
+                        }
+                        Interlocked.Increment(ref writeCount); sawFrame = true;
+                        lastFrame.Restart();
+                    }
+                }
+                catch (IOException)
+                {
+                    // 下游 FFmpeg 退出（管道已关闭），正常结束
+                    cbErr = "__eof__";
+                }
+                catch (Exception ex)
+                {
+                    cbErr = ex.Message;
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref frameBusy, 0);
+                }
+            };
+            var st = WaitOp(reader.StartAsync());
+            if (st != MediaFrameReaderStartStatus.Success)
+                throw new Exception("frame reader start failed: " + st);
             while (true)
             {
-                using (var frame = reader.TryAcquireLatestFrame())
+                Thread.Sleep(50);
+                if (cbErr != null)
                 {
-                    if (frame == null)
-                    {
-                        if (first.ElapsedMilliseconds > 10000)
-                            throw new Exception("timeout waiting for first camera frame");
-                        Thread.Sleep(1);
-                        continue;
-                    }
-                    long ticks = frame.SystemRelativeTime.HasValue ? frame.SystemRelativeTime.Value.Ticks : DateTime.UtcNow.Ticks;
-                    if (ticks == lastTicks)
-                    {
-                        Thread.Sleep(1);
-                        continue;
-                    }
-                    lastTicks = ticks;
-                    var bmf = frame.BufferMediaFrame;
-                    if (bmf == null || bmf.Buffer == null) continue;
-                    var fmt = frame.Format;
-                    if (fmt == null || !string.Equals(fmt.Subtype, "NV12", StringComparison.OrdinalIgnoreCase))
-                        throw new Exception("unexpected frame format: " + (fmt == null ? "null" : fmt.Subtype));
-                    int len = (int)bmf.Buffer.Length;
-                    if (buf == null || buf.Length != len)
-                    {
-                        int expect = pick.Width * pick.Height * 3 / 2;
-                        if (len != expect)
-                            throw new Exception("unexpected NV12 frame length " + len + " (expected " + expect + ")");
-                        buf = new byte[len];
-                    }
-                    try
-                    {
-                        using (var dr = DataReader.FromBuffer(bmf.Buffer))
-                        {
-                            dr.ReadBytes(buf);
-                        }
-                        stdout.Write(buf, 0, len);
-                        stdout.Flush();
-                    }
-                    catch (IOException)
-                    {
-                        // 下游 FFmpeg 退出（管道已关闭），正常结束
-                        break;
-                    }
-                    first.Restart();
-                    lastFrame.Restart();
+                    if (cbErr == "__eof__") break;
+                    throw new Exception(cbErr);
                 }
-                Thread.Sleep(1);
+                if ((!sawFrame && lastFrame.ElapsedMilliseconds > 15000) ||
+                    (sawFrame && lastFrame.ElapsedMilliseconds > 10000))
+                    throw new Exception("timeout waiting for camera frame (ev=" + evCount + " null=" + nullCount + " same=" + sameCount + " write=" + writeCount + " busy=" + skipBusy + ")");
             }
             WaitAction(reader.StopAsync());
             cap.Dispose();
@@ -241,3 +257,4 @@ class MfCap
         }
     }
 }
+

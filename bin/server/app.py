@@ -568,6 +568,10 @@ def build_capture_args(st, encoder=None, default_format=False, with_audio=None, 
         args += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
                  "-profile:v", "high", "-pix_fmt", "yuv420p"] + rate_args
     if has_audio:
+        if IS_WIN and mf_size:
+            # 麦克风 DirectShow 时间戳有抖动，重采样后按采样序号重排 PTS，避免
+            # Frigate 拉流时 AAC 包时间戳倒退导致 10 秒录像中断重启。
+            args += ["-af", "aresample=48000:async=1,asetpts=N/SR/TB"]
         args += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
     else:
         args += ["-an"]
@@ -755,7 +759,7 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
             if enc in bad:
                 continue
             stop_capture(disable_watchdog=False)
-            time.sleep(0.5)
+            time.sleep(1.0)
             args = build_capture_args(st, encoder=enc, with_audio=use_audio, mf_size=(mw, mh))
             log_pos = _mediamtx_log_pos()
             mf_err = open(CAPTURE_LOG, "wb")
@@ -786,7 +790,8 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
                 pass
             CAPTURE_PID.write_text(str(p.pid))
             published = _wait_capture_publishing(p, log_pos, timeout=12.0)
-            if published and p.poll() is None and _probe_rtsp_video_ready(timeout=8.0):
+            ready = published and p.poll() is None and mf.poll() is None and _probe_rtsp_video_ready(timeout=8.0)
+            if ready and p.poll() is None and mf.poll() is None:
                 if str(st.get("last_encoder") or "") != enc:
                     st["last_encoder"] = enc
                     try:
@@ -847,10 +852,17 @@ def start_capture(st=None):
         if IS_WIN:
             # Windows 优先走 Media Foundation 采集桥：比 DirectShow 稳（DEMO1 等复合 USB 摄像头
             # 在 dshow 下经常 RenderStream / BindToObject 失败），采集结果仍由 FFmpeg 推给 MediaMTX。
-            mf_ok, mf_msg = start_capture_mf(st, plan, want_audio)
-            if mf_ok:
-                return True, mf_msg
-            mf_err = mf_msg
+            for mf_try in range(2):
+                mf_ok, mf_msg = start_capture_mf(st, plan, want_audio)
+                if mf_ok:
+                    return True, mf_msg
+                mf_err = mf_msg
+                low_msg = str(mf_msg).lower()
+                if mf_try == 0 and ("timeout" in low_msg or "超时" in str(mf_msg)):
+                    stop_capture(disable_watchdog=False)
+                    time.sleep(1.5)
+                    continue
+                break
         # 依次尝试的采集组合：保持用户设置优先，失败后自动降级以保住画面链路。
         # Windows 上尤其需要「去掉麦克风」和「设备默认格式」两档回退：
         # DEMO1 这类复合 USB 摄像头在指定 1080p MJPEG 或同时打开自带麦克风时，
@@ -973,8 +985,20 @@ def stop_capture(disable_watchdog=True):
     global _capture_desired
     if disable_watchdog:
         _capture_desired = False
-    kill_pid_file(CAPTURE_PID)
-    kill_pid_file(MF_PID)
+    pids = []
+    for pf in (CAPTURE_PID, MF_PID):
+        try:
+            if pf.exists():
+                pids.append(int(pf.read_text().strip()))
+        except Exception:
+            pass
+        kill_pid_file(pf)
+    if IS_WIN:
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if not any(pid_alive(p) for p in pids):
+                break
+            time.sleep(0.1)
 
 
 def capture_watchdog():
@@ -990,8 +1014,15 @@ def capture_watchdog():
                 except Exception:
                     pass
                 alive = bool(pid and pid_alive(pid))
+                mf_dead = False
+                try:
+                    if MF_PID.exists():
+                        mf_pid = int(MF_PID.read_text().strip())
+                        mf_dead = not pid_alive(mf_pid)
+                except Exception:
+                    pass
                 rtsp_ok = tcp_open(RTSP_PORT)
-                if not alive or not rtsp_ok:
+                if not alive or not rtsp_ok or mf_dead:
                     _capture_watchdog_busy = True
                     ok = False
                     try:
@@ -1075,7 +1106,7 @@ class Frigate:
     def login(self):
         if self.use_curl:
             status, hdrs, _ = self._curl("POST", "/api/login",
-                                         {"user": self.user, "password": self.pwd}, timeout=15)
+                                         {"user": self.user, "password": self.pwd}, timeout=45)
             sc = [h.split(":", 1)[1].strip() for h in hdrs
                   if h.lower().startswith("set-cookie:")]
             if status >= 400:
@@ -1084,7 +1115,7 @@ class Frigate:
             data = json.dumps({"user": self.user, "password": self.pwd}).encode()
             req = urllib.request.Request(self.base + "/api/login", data=data,
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, context=self.ctx, timeout=15) as r:
+            with urllib.request.urlopen(req, context=self.ctx, timeout=45) as r:
                 sc = r.headers.get_all("Set-Cookie") or []
         if not sc:
             raise RuntimeError("登录无 Cookie 返回")
@@ -1866,7 +1897,19 @@ def start_exam(body=None):
         save_session(sess)
         if load_manual_record().get("state") != "recording":
             save_manual_record(dict(_IDLE_MANUAL))
-        ok, msg = start_capture(st)
+        cap_ok = False
+        try:
+            if CAPTURE_PID.exists() and pid_alive(int(CAPTURE_PID.read_text().strip())):
+                mf_ok_alive = True
+                if MF_PID.exists():
+                    mf_ok_alive = pid_alive(int(MF_PID.read_text().strip()))
+                cap_ok = mf_ok_alive and tcp_open(RTSP_PORT) and _probe_rtsp_video_ready(timeout=4.0)
+        except Exception:
+            cap_ok = False
+        if cap_ok:
+            ok, msg = True, "采集已在运行"
+        else:
+            ok, msg = start_capture(st)
         if not ok:
             save_session(dict(_IDLE_SESSION))
             return {"ok": False, "error": msg}
