@@ -996,6 +996,8 @@ _IDLE_SESSION = {
     "export_name": None, "export_status": None, "export_error": None,
     "needs_recovery": False, "interrupted_at": None, "stop_reason": None,
     "auto_stopped": False, "forced_start": False, "resumed_at": None,
+    "record_paused": False, "paused_at": None, "pause_ranges": [],
+    "record_resumed_at": None,
 }
 
 
@@ -1007,12 +1009,115 @@ def load_session():
             s.update(cur)
         except Exception:
             pass
+    s["pause_ranges"] = [dict(x) for x in (s.get("pause_ranges") or []) if isinstance(x, dict)]
     return s
 
 
 def save_session(s):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _close_open_pause(ranges, end):
+    """把手动暂停区间列表里最后一条未封口的暂停区间按 end 封口。"""
+    out = [dict(x) for x in (ranges or []) if isinstance(x, dict)]
+    end = int(end)
+    for r in reversed(out):
+        if r.get("end") is None:
+            start = int(r.get("start") or 0)
+            if start > 0:
+                r["end"] = max(end, start + 1)
+                break
+    return out
+
+
+def _normalized_pause_ranges(s, now=None):
+    now = int(now or time.time())
+    out = []
+    for r in s.get("pause_ranges") or []:
+        try:
+            a = int(r.get("start") or 0)
+            b = int(r["end"]) if r.get("end") is not None else now
+        except Exception:
+            continue
+        if a > 0 and b > a:
+            out.append({"start": a, "end": b})
+    out.sort(key=lambda x: x["start"])
+    return out
+
+
+def set_frigate_recordings(enabled):
+    """通过 Frigate 摄像机运行时接口开关录像（不重启 Frigate，不中断画面/检测）。"""
+    fr = frigate()
+    val = "ON" if enabled else "OFF"
+    code, resp = fr.call("PUT", f"/api/camera/{CAMERA}/set/recordings",
+                         {"value": val}, timeout=15)
+    if code not in (200, 202):
+        raise RuntimeError(f"Frigate 返回 {code}: {(resp or '')[:160]}")
+    try:
+        data = json.loads(resp or "{}")
+        if isinstance(data, dict) and data.get("success") is False:
+            raise RuntimeError(str(data.get("message") or "Frigate 拒绝切换录像"))
+    except ValueError:
+        pass
+
+
+def _invalidate_rec_state():
+    try:
+        _rec_state_cache["ts"] = 0
+        _rec_state_cache["data"] = None
+    except Exception:
+        pass
+
+
+def pause_exam_recording():
+    """暂停 Frigate 自动录像，但保持考试进行中、采集和 Frigate 画面不断。"""
+    with _lock:
+        s = load_session()
+        if s.get("phase") != "recording" or not s.get("start_at"):
+            return {"ok": False, "error": "当前没有进行中的考试"}
+        if s.get("needs_recovery"):
+            return {"ok": False, "error": "当前考试处于异常中断待恢复状态，请先恢复或结束考试"}
+        if s.get("record_paused"):
+            return {"ok": False, "error": "自动录像已经暂停"}
+        mr = load_manual_record()
+        if mr.get("state") in ("recording", "exporting"):
+            return {"ok": False, "error": "请先停止手动录制，再暂停自动录像"}
+        now = int(time.time())
+        try:
+            set_frigate_recordings(False)
+        except Exception as e:
+            return {"ok": False, "error": "暂停 Frigate 自动录像失败：" + str(e)[:200]}
+        ranges = [dict(x) for x in (s.get("pause_ranges") or [])]
+        ranges.append({"start": now, "end": None})
+        s.update({"record_paused": True, "paused_at": now, "pause_ranges": ranges,
+                  "record_resumed_at": None})
+        save_session(s)
+        _invalidate_rec_state()
+        return {"ok": True, "session": exam_status()}
+
+
+def resume_exam_recording():
+    """恢复 Frigate 自动录像；之前暂停的区间保留在考试记录里。"""
+    with _lock:
+        s = load_session()
+        if s.get("phase") != "recording" or not s.get("start_at"):
+            return {"ok": False, "error": "当前没有进行中的考试"}
+        if s.get("needs_recovery"):
+            return {"ok": False, "error": "当前考试处于异常中断待恢复状态，请先恢复或结束考试"}
+        if not s.get("record_paused"):
+            return {"ok": False, "error": "自动录像当前没有暂停"}
+        now = int(time.time())
+        try:
+            set_frigate_recordings(True)
+        except Exception as e:
+            return {"ok": False, "error": "恢复 Frigate 自动录像失败：" + str(e)[:200]}
+        ranges = _close_open_pause(s.get("pause_ranges"), now)
+        s.update({"record_paused": False, "paused_at": None, "pause_ranges": ranges,
+                  "record_resumed_at": now})
+        save_session(s)
+        _invalidate_rec_state()
+        return {"ok": True, "session": exam_status()}
 
 
 def session_exam_mode(s=None):
@@ -1066,7 +1171,9 @@ def start_exam(body=None):
                      "forced_start": bool(body.get("force")),
                      "selfcheck_passed": bool(sc and sc.get("passed")),
                      "selfcheck_at": sc.get("checked_at") if sc else None,
-                     "previous_export_name": last_export})
+                     "previous_export_name": last_export,
+                     "record_paused": False, "paused_at": None,
+                     "pause_ranges": [], "record_resumed_at": None})
         save_session(sess)
         if load_manual_record().get("state") != "recording":
             save_manual_record(dict(_IDLE_MANUAL))
@@ -1105,11 +1212,16 @@ def stop_exam(reason=None, auto=False):
         # 考试结束时如果还开着手动录制，自动按同一结束时间封口，避免漏掉手动片段
         if load_manual_record().get("state") == "recording":
             _finalize_manual_locked(now)
+        # 考试结束时如果自动录像仍处于暂停状态，按结束时间封口暂停区间
+        pause_ranges = _close_open_pause(s.get("pause_ranges"), now) if s.get("record_paused") else \
+            [dict(x) for x in (s.get("pause_ranges") or [])]
         s.update({"active": False, "phase": "exporting", "end_at": now,
                   "export_name": name, "export_status": "pending", "export_error": None,
                   "needs_recovery": False, "auto_stopped": bool(auto),
-                  "stop_reason": reason})
+                  "stop_reason": reason, "record_paused": False, "paused_at": None,
+                  "pause_ranges": pause_ranges, "record_resumed_at": None})
         save_session(s)
+        _invalidate_rec_state()
         try:
             record_session_history(s)
         except Exception:
@@ -1136,8 +1248,11 @@ def resume_interrupted_exam():
             return {"ok": False, "error": "恢复后等待摄像头画面超时，请检查设备连接"}
         now = int(time.time())
         s.update({"needs_recovery": False, "interrupted_at": s.get("interrupted_at"),
-                  "resumed_at": now, "resume_count": int(s.get("resume_count") or 0) + 1})
+                  "resumed_at": now, "resume_count": int(s.get("resume_count") or 0) + 1,
+                  "record_paused": False, "paused_at": None,
+                  "record_resumed_at": now})
         save_session(s)
+        _invalidate_rec_state()
         return {"ok": True, "session": s}
 
 
@@ -1205,6 +1320,8 @@ def start_manual_record():
         sess = load_session()
         if sess.get("phase") != "recording":
             return {"ok": False, "error": "请先开始考试，再手动录制"}
+        if sess.get("record_paused"):
+            return {"ok": False, "error": "自动录像已暂停，请先恢复自动录像再手动录制"}
         cur = load_manual_record()
         if cur.get("state") == "recording":
             return {"ok": False, "error": "手动录制已在进行中"}
@@ -1491,6 +1608,11 @@ def exam_status(include_segments=True):
         "stop_reason": s.get("stop_reason"),
         "auto_stopped": bool(s.get("auto_stopped")),
         "forced_start": bool(s.get("forced_start")),
+        "record_paused": bool(s.get("record_paused")),
+        "paused_at": s.get("paused_at"),
+        "record_resumed_at": s.get("record_resumed_at"),
+        "pause_ranges": _normalized_pause_ranges(s, now),
+        "paused_sec": sum(int(x["end"]) - int(x["start"]) for x in _normalized_pause_ranges(s, now)),
     }
 
 
@@ -2381,6 +2503,10 @@ def frigate_recording_state(fr_ok=False, camera_fps=None):
     phase = sess.get("phase") or "idle"
     if not fr_ok:
         res["state"] = "unknown"
+    elif phase == "recording" and sess.get("record_paused"):
+        res["state"] = "paused"
+        res["active"] = False
+        res["paused"] = True
     else:
         try:
             fr = frigate()
@@ -2405,9 +2531,11 @@ def frigate_recording_state(fr_ok=False, camera_fps=None):
                 frigate_active = bool(fps_ok and last and (now - last) <= 18)
                 res["frigate_active"] = frigate_active
                 if phase in ("preparing", "recording", "exporting"):
-                    # 考试模式下 Frigate 应连续录像；刚开考的前 20 秒等第一段录像落盘，避免误报已停止
+                    # 考试模式下 Frigate 应连续录像；刚开考/刚恢复自动录像的前 20 秒等首段录像落盘，避免误报已停止
                     just_started = phase == "recording" and sess.get("start_at") and (now - float(sess["start_at"])) <= 20
-                    active = bool(frigate_active or (just_started and fps_ok))
+                    just_resumed = phase == "recording" and sess.get("record_resumed_at") and \
+                        (now - float(sess["record_resumed_at"])) <= 20
+                    active = bool(frigate_active or ((just_started or just_resumed) and fps_ok))
                     res["active"] = active
                     res["state"] = "recording" if active else "stopped"
                 else:
@@ -2804,10 +2932,67 @@ def record_selfcheck_video(seconds=10):
 
 
 # ---------------------------------------------------------------- 考试报告 / 录像缺段检测
-def session_recording_gaps(start, end):
+def _merge_time_ranges(ranges, tol=1.5):
+    cleaned = []
+    for pair in ranges or []:
+        try:
+            a, b = float(pair[0]), float(pair[1])
+        except Exception:
+            continue
+        if b > a:
+            cleaned.append([a, b])
+    cleaned.sort()
+    merged = []
+    for a, b in cleaned:
+        if merged and a <= merged[-1][1] + tol:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return merged
+
+
+def _subtract_time_ranges(start, end, excludes):
+    active = [[float(start), float(end)]]
+    for a, b in _merge_time_ranges(excludes, tol=0):
+        nxt = []
+        for x, y in active:
+            if b <= x or a >= y:
+                nxt.append([x, y])
+                continue
+            if a > x:
+                nxt.append([x, min(a, y)])
+            if b < y:
+                nxt.append([max(b, x), y])
+        active = nxt
+    return [[x, y] for x, y in active if y - x > 0.01]
+
+
+def session_recording_gaps(start, end, pause_ranges=None):
+    """检测录像缺段；手动暂停区间不算缺段，但会原样记录并在报告中说明。"""
     start, end = int(start), int(end)
-    out = {"ok": False, "intervals": [], "gaps": [], "coverage_pct": None, "error": None}
+    out = {"ok": False, "intervals": [], "gaps": [], "coverage_pct": None,
+           "pause_ranges": [], "paused_sec": 0, "error": None}
     try:
+        pauses = []
+        for r in pause_ranges or []:
+            if isinstance(r, dict):
+                a, b = r.get("start"), r.get("end")
+            else:
+                try:
+                    a, b = r[0], r[1]
+                except Exception:
+                    continue
+            try:
+                a, b = float(a or 0), float(b if b is not None else end)
+            except Exception:
+                continue
+            a, b = max(a, start), min(b, end)
+            if a > 0 and b > a:
+                pauses.append([a, b])
+        pauses = _merge_time_ranges(pauses, tol=0)
+        out["pause_ranges"] = [[int(a), int(b)] for a, b in pauses]
+        out["paused_sec"] = int(round(sum(b - a for a, b in pauses)))
+        active_ranges = _subtract_time_ranges(start, end, pauses)
         fr = frigate()
         q = f"/api/{CAMERA}/recordings?after={max(0, start - 3)}&before={end + 5}"
         code, body = fr.call("GET", q, timeout=12)
@@ -2826,25 +3011,28 @@ def session_recording_gaps(start, end):
             b = min(b, end)
             if b > a:
                 intervals.append([a, b])
-        intervals.sort()
-        merged = []
-        for a, b in intervals:
-            if merged and a <= merged[-1][1] + 1.5:
-                merged[-1][1] = max(merged[-1][1], b)
-            else:
-                merged.append([a, b])
+        merged = _merge_time_ranges(intervals, tol=1.5)
         gaps = []
-        cursor = start
-        for a, b in merged:
-            if a - cursor > 15:
-                gaps.append({"start": int(cursor), "end": int(a), "duration": int(a - cursor)})
-            cursor = max(cursor, b)
-        if end - cursor > 25:
-            gaps.append({"start": int(cursor), "end": int(end), "duration": int(end - cursor)})
-        total = max(1, end - start)
-        covered = sum(max(0.0, b - a) for a, b in merged)
+        covered = 0.0
+        for ra, rb in active_ranges:
+            pieces = []
+            for a, b in merged:
+                ca, cb = max(a, ra), min(b, rb)
+                if cb > ca:
+                    pieces.append([ca, cb])
+                    covered += cb - ca
+            cursor = ra
+            for a, b in pieces:
+                if a - cursor > 15:
+                    gaps.append({"start": int(cursor), "end": int(a), "duration": int(a - cursor)})
+                cursor = max(cursor, b)
+            tail = rb - cursor
+            tail_limit = 25 if abs(rb - end) < 0.01 else 15
+            if tail > tail_limit:
+                gaps.append({"start": int(cursor), "end": int(rb), "duration": int(tail)})
+        active_total = max(0.01, sum(b - a for a, b in active_ranges))
         out.update({"ok": True, "intervals": merged, "gaps": gaps,
-                    "coverage_pct": round(min(100.0, covered / total * 100), 1)})
+                    "coverage_pct": round(min(100.0, covered / active_total * 100), 1)})
     except Exception as e:
         out["error"] = str(e)[:200]
     return out
@@ -2886,8 +3074,10 @@ def build_report_data():
                 "file_size_mb": size_mb, "sha256": sha,
             })
     start, end = s.get("start_at"), s.get("end_at")
-    gap_info = session_recording_gaps(start, end) if (start and end and not s.get("needs_recovery")) else \
-        {"ok": False, "gaps": [], "coverage_pct": None, "error": "考试尚未结束或存在待恢复状态"}
+    pause_ranges = _normalized_pause_ranges(s, end) if s.get("pause_ranges") else []
+    gap_info = session_recording_gaps(start, end, pause_ranges) if (start and end and not s.get("needs_recovery")) else \
+        {"ok": False, "gaps": [], "coverage_pct": None, "pause_ranges": [], "paused_sec": 0,
+         "error": "考试尚未结束或存在待恢复状态"}
     issues = []
     if s.get("needs_recovery"):
         issues.append({"level": "bad", "text": "上次考试异常中断，尚未选择继续或结束处理"})
@@ -2901,6 +3091,15 @@ def build_report_data():
         issues.append({"level": "bad", "text": "整场录像导出失败：" + str(s.get("export_error"))})
     if gap_info.get("error") and start and end and not s.get("needs_recovery"):
         issues.append({"level": "warn", "text": "录像时间轴检查失败：" + str(gap_info.get("error"))})
+    for p in gap_info.get("pause_ranges") or []:
+        try:
+            pa, pb = int(p[0]), int(p[1])
+            issues.append({"level": "warn", "text":
+                f"自动录像已手动暂停：{datetime.fromtimestamp(pa).strftime('%H:%M:%S')}–"
+                f"{datetime.fromtimestamp(pb).strftime('%H:%M:%S')}（{pb - pa} 秒），"
+                "暂停期间无录像，不计入缺段"})
+        except Exception:
+            pass
     for g in gap_info.get("gaps") or []:
         issues.append({"level": "bad", "text": f"录像存在缺段：{datetime.fromtimestamp(g['start']).strftime('%H:%M:%S')}–{datetime.fromtimestamp(g['end']).strftime('%H:%M:%S')}（{g['duration']} 秒）"})
     if b:
@@ -3000,7 +3199,7 @@ def report_html(download=False):
     </div>
     <div class="card"><h2>整场录像文件</h2><table><thead><tr><th>类型</th><th>文件名</th><th>大小(MB)</th><th>时长(秒)</th><th>SHA256</th><th>状态</th></tr></thead><tbody>{full_rows or '<tr><td colspan="6" class="warn">未找到整场录像文件</td></tr>'}</tbody></table></div>
     <div class="card"><h2>考生段与手动素材</h2><table><thead><tr><th>#</th><th>来源</th><th>起止时间</th><th>时长</th><th>音轨</th><th>序号/姓名</th><th>对号</th><th>考试状态</th><th>导出</th><th>文件名</th><th>MB</th><th>SHA256</th></tr></thead><tbody>{item_rows or '<tr><td colspan="12" class="warn">还没有导出批次</td></tr>'}</tbody></table></div>
-    <div class="card"><h2>校验说明</h2><div class="sub">SHA256 用于核对导出文件是否被修改；导出文件默认只读。时间轴缺段检测阈值为 15 秒，检测基于 Frigate 录像片段记录。如对分段起止时间或考生信息有疑问，请到「人工校对页」修改并重新导出后再打印本报告。</div></div>
+    <div class="card"><h2>校验说明</h2><div class="sub">SHA256 用于核对导出文件是否被修改；导出文件默认只读。时间轴缺段检测阈值为 15 秒，检测基于 Frigate 录像片段记录；考试中手动暂停自动录像的时间段不计入缺段，但会在问题列表中注明。如对分段起止时间或考生信息有疑问，请到「人工校对页」修改并重新导出后再打印本报告。</div></div>
     </div></body></html>"""
     return body, d
 
@@ -3053,7 +3252,11 @@ def compute_alerts(o):
             add("bad", "preview", "摄像头无画面", "画面帧率为 0，请检查摄像头连接或占用")
         if phase == "recording" and rec.get("state") == "stopped":
             add("bad", "recording", "Frigate 录像已停止", "考试进行中但没有新的录像片段写入")
-        if phase == "recording" and st.get("audio_enabled") and rec.get("audio_ok") is False:
+        if phase == "recording" and exam.get("record_paused"):
+            add("warn", "record_paused", "自动录像已暂停",
+                "考试仍在进行，暂停期间不会写入录像；处理完后请点击「恢复自动录像」")
+        if phase == "recording" and not exam.get("record_paused") and \
+                st.get("audio_enabled") and rec.get("audio_ok") is False:
             add("bad", "audio", "最近录像片段没有音轨", "请检查麦克风连接与输入电平")
     elif phase == "exporting":
         add("warn", "exporting", "整场录像正在导出", "请勿关闭控制台，等待导出完成")
@@ -3068,9 +3271,15 @@ def detect_interrupted_session_on_boot():
     if phase == "preparing":
         save_session(dict(_IDLE_SESSION, stop_reason="上次考试尚未开始即中断，已复位"))
     elif phase == "recording" and s.get("start_at"):
+        now = int(time.time())
+        if s.get("record_paused"):
+            s["pause_ranges"] = _close_open_pause(s.get("pause_ranges"), now)
+            s["record_paused"] = False
+            s["paused_at"] = None
         s["needs_recovery"] = True
-        s["interrupted_at"] = int(time.time())
+        s["interrupted_at"] = now
         save_session(s)
+        _invalidate_rec_state()
     elif phase == "exporting" and s.get("export_name"):
         # 如果崩溃前导出文件已经落盘，直接收尾；否则标记为待恢复并允许重新提交导出
         try:
@@ -3590,6 +3799,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/manual_record/stop":
                 self._json(stop_manual_record())
+                return
+            if path == "/api/exam/record/pause":
+                self._json(pause_exam_recording())
+                return
+            if path == "/api/exam/record/resume":
+                self._json(resume_exam_recording())
                 return
             if path == "/api/account/login":
                 self._json(account_login(body))

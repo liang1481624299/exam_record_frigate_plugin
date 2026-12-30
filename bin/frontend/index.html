@@ -564,6 +564,7 @@
     flex-wrap: wrap;
   }
   .manual-bar.show { display: flex; }
+  .manual-bar.paused { border-style: solid; border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
   .manual-info { min-width: 0; flex: 1 1 260px; }
   .manual-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .manual-title { font-size: 13.5px; font-weight: 700; }
@@ -1502,6 +1503,7 @@
     <symbol id="i-check-square" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
     <symbol id="i-square" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
     <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></symbol>
@@ -1631,6 +1633,21 @@
       <div class="status-item" id="status-rec-item">
         <span class="status-label">录制状态</span>
         <span class="status-value"><i class="status-dot" id="status-rec-dot"></i><span id="status-rec-text">暂无录制</span></span>
+      </div>
+    </div>
+    <div class="manual-bar" id="auto-rec-bar">
+      <div class="manual-info">
+        <div class="manual-title-row">
+          <span class="manual-title">自动录像</span>
+          <span class="manual-pill" id="auto-rec-pill">未开始</span>
+        </div>
+        <div class="manual-sub" id="auto-rec-status">开始考试后由 Frigate 自动连续录像；可在不停止考试的情况下暂停或恢复。</div>
+      </div>
+      <div class="manual-actions">
+        <button class="btn-exam manual-stop" id="btn-auto-record" type="button" onclick="toggleAutoRecord()">
+          <svg class="ico ico-16" id="btn-auto-record-ico"><use href="#i-pause"/></svg>
+          <span id="btn-auto-record-txt">暂停自动录像</span>
+        </button>
       </div>
     </div>
     <div class="manual-bar" id="manual-rec-bar">
@@ -2032,6 +2049,7 @@ let CAMERAS = null;
 let BATCH = null;
 let EXAM_BUSY = false;
 let MANUAL_BUSY = false;
+let AUTO_REC_BUSY = false;
 let SETTINGS_DIRTY = false;
 let LAST_OVERVIEW_AT = 0;
 
@@ -2633,6 +2651,70 @@ function renderLiveStatus(o) {
   }
 }
 
+async function toggleAutoRecord() {
+  if (AUTO_REC_BUSY) return;
+  const paused = !!(OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.record_paused);
+  if (!paused) {
+    const ok = window.confirm('考试会继续进行，但暂停期间不会写入任何录像。确认暂停自动录像？');
+    if (!ok) return;
+  }
+  AUTO_REC_BUSY = true;
+  renderAutoRecBar();
+  try {
+    const r = await api('/api/exam/record/' + (paused ? 'resume' : 'pause'), {});
+    if (!r || !r.ok) { toast((r && r.error) || (paused ? '恢复自动录像失败' : '暂停自动录像失败'), 'bad'); return; }
+    toast(paused ? '自动录像已恢复' : '自动录像已暂停，考试仍在进行', paused ? 'ok' : 'warn');
+    await refresh();
+  } catch (e) {
+    toast(e.message || '操作失败', 'bad');
+  } finally {
+    AUTO_REC_BUSY = false;
+    renderAutoRecBar();
+  }
+}
+
+function renderAutoRecBar() {
+  const bar = $('auto-rec-bar');
+  if (!bar) return;
+  const o = OVERVIEW || {};
+  const ex = o.exam || {};
+  const rec = o.recording || {};
+  const phase = ex.phase || 'idle';
+  const active = phase === 'recording' && !ex.needs_recovery;
+  if (!active) { bar.classList.remove('show', 'paused'); return; }
+  bar.classList.add('show');
+  const paused = !!ex.record_paused;
+  bar.classList.toggle('paused', paused);
+  const pill = $('auto-rec-pill');
+  const status = $('auto-rec-status');
+  const btn = $('btn-auto-record');
+  const ico = $('btn-auto-record-ico');
+  const txt = $('btn-auto-record-txt');
+  if (pill) {
+    pill.textContent = paused ? '已暂停' : (rec.state === 'recording' ? '录像中' : (rec.state === 'stopped' ? '异常停止' : '检测中'));
+    pill.className = 'manual-pill ' + (paused ? 'warn' : (rec.state === 'recording' ? 'ok' : 'fail'));
+  }
+  if (status) {
+    if (paused) {
+      status.textContent = '考试继续进行中 · 自动录像已暂停' + (ex.paused_at ? ('（自 ' + fmtTime(ex.paused_at) + ' 起）') : '') +
+        (ex.record_resumed_at ? ' · 曾恢复 ' + fmtTime(ex.record_resumed_at) : '');
+    } else if (rec.state === 'recording') {
+      status.textContent = 'Frigate 正在连续录像' + (ex.record_resumed_at ? '（已于 ' + fmtTime(ex.record_resumed_at) + ' 恢复）' : '');
+    } else if (rec.state === 'stopped') {
+      status.textContent = '考试进行中，但未检测到新的录像片段';
+    } else {
+      status.textContent = '正在检测 Frigate 录像状态…';
+    }
+  }
+  if (btn) {
+    btn.disabled = AUTO_REC_BUSY;
+    btn.classList.toggle('manual-stop', !paused);
+    btn.classList.toggle('manual-start', paused);
+  }
+  if (ico) ico.innerHTML = '<use href="#' + (paused ? 'i-video' : 'i-pause') + '"/>';
+  if (txt) txt.textContent = AUTO_REC_BUSY ? (paused ? '正在恢复…' : '正在暂停…') : (paused ? '恢复自动录像' : '暂停自动录像');
+}
+
 function renderManualBar(o) {
   const ex = o.exam || {};
   const phase = ex.phase || "idle";
@@ -2715,6 +2797,7 @@ function renderOverview(o) {
   renderExam(ex);
   renderLiveStatus(o);
   renderManualBar(o);
+  renderAutoRecBar();
 
   const cam = (o.frigate && o.frigate.camera) || {};
   const online = o.frigate.ok && o.capture.running && cam.camera_fps > 0;
