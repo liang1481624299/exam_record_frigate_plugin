@@ -41,8 +41,8 @@
 | **批量导出与命名** | 上传考序表 CSV → 按考生段逐段导出，自动命名 `考场_YYYYMMDD_场次_序号_班级_学号_姓名_HHMMSS.mp4`，没有考序表或对不上号时按时间顺序命名 `candidate_no1.mp4`、`candidate_no2.mp4`… |
 | **人工校对与打包** | `exports/manifest.csv` 记录来源、起止时间、时长、文件名、对号状态、音轨、考试状态、大小与 SHA256；`/review` 支持视频预览、修改起止时间、合并/拆分考生段、标记缺考/补录、改信息同步改名；一键打包 ZIP |
 | **完整性与考试报告** | 导出文件默认只读并计算 SHA256；基于 Frigate 录像片段检测缺段（>15 秒）与覆盖率；`/report` 生成可打印/下载的单页考试报告，并可保存到导出目录 |
-| **首次关联与自动更新** | ZIP 解压版（无 `.git`）首次启动自动 `git init` 关联官方仓库、备份现有代码后拉取最新 `main` 并对齐；已是 Git 仓库则启动时从 GitHub 拉取，失败依次尝试 GitHub 加速代理与 Gitee；本地改动先备份 patch + `git stash`，冲突以远程为准并保留备份；仅 CRLF 噪声自动规范化；考试进行中自动跳过更新 |
-| **环境自补齐与实时进度** | 自动发现并拉起容器运行时（Windows Docker Desktop；macOS Kiri / Docker Desktop / OrbStack / Colima；Linux 原生 docker）；自动检查并补齐便携 Python、MinGit、FFmpeg、mediamtx（含版本检查与强制更新），下载、`git fetch`、镜像拉取均在终端显示实时进度条；仅系统级安装/启动时按需提权（Windows UAC / macOS 系统授权框 / Linux sudo），不整体以 root 运行 |
+| **首次关联与自动更新** | ZIP 解压版（无 `.git`）首次启动自动 `git init` 关联官方仓库、备份现有代码后拉取最新 `main` 并对齐；已是 Git 仓库则启动时先走国内可用的 GitHub 加速源（gh-proxy / ghproxy.net / ghfast.top），再回退 GitHub 直连与 Gitee；本地改动先备份 patch + `git stash`，冲突以远程为准并保留备份；仅 CRLF 噪声自动规范化；考试进行中自动跳过更新；Windows/macOS/Linux 根启动脚本会先自复制到临时目录再执行，更新不会覆盖正在运行的批处理/终端脚本 |
+| **环境自补齐与实时进度** | 统一彩色终端界面、步骤进度条与下载进度条；自动发现并拉起容器运行时（Kiri / Docker Desktop / OrbStack / Colima / Rancher / Podman / 原生 Docker 均可，Windows Docker Desktop；macOS/Linux 无可用运行时时默认下载安装官方 Docker Desktop，Linux 服务器安装 Docker Engine）；所有多源下载先并行测速再按速度选择最快源，按需补齐便携 Python、MinGit、FFmpeg、mediamtx；仅系统级安装/启动时按需提权，不整体以 root 运行 |
 | **容错** | 单线程导出队列、失败重试、等待尾段保护、配置与 `exam_zone` 跨重启保留；每次启动重置业务状态，历史导出归档不丢文件 |
 | **账号与考场下发** | **预留功能，默认不启用**：已预留 `/api/account/status|login|logout|exam-info` 与前端卡片；后续接服务端下发操作员、考场、场次与名单 |
 
@@ -77,9 +77,9 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 
 | 依赖 | 版本 / 说明 |
 | :--- | :--- |
-| 容器运行时 | Windows：Docker Desktop（WSL2 后端）；macOS：Kiri（推荐，轻量、原生 arm64）/ Docker Desktop / OrbStack / Colima 任选其一，启动器自动发现并拉起；Linux：Docker Engine（`systemctl start docker`，缺失时可经 sudo 安装） |
+| 容器运行时 | Windows：Docker Desktop（WSL2 后端）；macOS / Windows：启动器自动发现并拉起 Kiri、Docker Desktop、OrbStack、Colima、Rancher Desktop、Podman Desktop 等任意可部署 Frigate 的容器运行时；都没有时默认下载安装官方 Docker Desktop；Linux：Docker Engine（缺失时自动安装并启动，兼容 systemd 与容器环境直接拉起 dockerd） |
 | Frigate 镜像 | 多架构镜像（含 `linux/amd64` 与 `linux/arm64`），默认依次尝试 `docker.cnb.cool/frigate-cn/frigate:stable`、`ghcr.dockerproxy.net/blakeblackshear/frigate:stable`、`ghcr.io/blakeblackshear/frigate:stable`、`blakeblackshear/frigate:stable`；离线机需提前 `docker load` |
-| 小工具 | 首次启动自动补齐到 `bin/tools/`：Windows 便携 Python 3.13 + MinGit + FFmpeg，全平台 mediamtx；系统已装的 ffmpeg / git / python 会优先复用；可用 `python bin/tools_bootstrap.py check` 查看版本、`ensure` 补齐、`update` 强制更新 |
+| 小工具 | 首次启动自动补齐到 `bin/tools/`：Windows 便携 Python 3.13 + MinGit + FFmpeg，全平台便携 FFmpeg/ffprobe（优先 npmmirror 国内高速镜像，测速择优）与 mediamtx；系统已装的 ffmpeg / git / python 会优先复用；可用 `python bin/tools_bootstrap.py check` 查看版本、`ensure` 补齐、`update` 强制更新 |
 | 浏览器 | 任意现代浏览器，访问 `http://127.0.0.1:8899` |
 
 ### 启动与停止
@@ -88,12 +88,12 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 | :--- | :--- | :--- | :--- |
 | Windows | 双击 `Windows启动控制台.cmd` | `Windows停止控制台.cmd` | `bin\tools\python\python.exe bin\launcher.py start` |
 | Linux | `./linux启动控制台.sh` | `./linux停止控制台.sh` | `python3 bin/launcher.py start` |
-| macOS | 双击 `mac启动控制台.command` | `mac停止控制台.command` | `python3 bin/launcher.py start` |
+| macOS | 双击 `mac启动控制台.command`（x86_64 / Apple Silicon arm64 共用） | `mac停止控制台.command` | `python3 bin/launcher.py start` |
 
 启动流程（`bin/launcher.py start`，各步骤实时打印状态与进度）：
 
-1. **代码更新 / 首次关联**（`bin/update.py --on-start`）：Git 仓库直接从 GitHub 拉取最新 `main`（失败回退加速代理 / Gitee）；ZIP 解压版先备份代码，再 `git init` 关联官方仓库、拉取并对齐到最新提交。本地未提交改动会先备份 patch 并暂存，绝不覆盖；考试进行中或存在待恢复考试时跳过更新。
-2. **容器运行时与镜像**（`bin/docker_runtime.py`）：按「当前环境 → 各 docker context → 已知 unix socket」三级发现可用运行时，成功后仅在当前进程注入 `DOCKER_HOST` / `DOCKER_CONTEXT`，不修改用户全局配置；未运行则按平台拉起，macOS 无任何运行时时可经 Homebrew 安装 Kiri 或打开下载页。随后检查本机 Frigate 镜像，缺失时按镜像源顺序拉取（显示进度），已有镜像则后台按间隔刷新。
+1. **代码更新 / 首次关联**（`bin/update.py --on-start`）：Git 仓库优先从国内可用加速源（gh-proxy / ghproxy.net / ghfast.top）拉取最新 `main`，再回退 GitHub 直连与 Gitee；ZIP 解压版先备份代码，再 `git init` 关联官方仓库、拉取并对齐到最新提交。本地未提交改动会先备份 patch 并暂存，绝不覆盖；考试进行中或存在待恢复考试时跳过更新。
+2. **容器运行时与镜像**（`bin/docker_runtime.py`）：按「当前环境 → 各 docker context → 已知 unix/lima socket」三级发现可用运行时（兼容 Kiri / Docker Desktop / OrbStack / Colima / Rancher / Podman），成功后仅在当前进程注入 `DOCKER_HOST` / `DOCKER_CONTEXT`，不修改用户全局配置；未运行则按平台拉起，完全没有运行时时 macOS/Windows 默认下载安装官方 Docker Desktop，Linux 自动安装 Docker Engine。随后检查本机 Frigate 镜像，缺失时按镜像源顺序拉取（显示进度），已有镜像则后台按间隔刷新。
 3. **小工具补齐**（`bin/tools_bootstrap.py`）：检查 ffmpeg / ffprobe / mediamtx / git / python 版本，缺失或过旧时下载便携版或调用系统包管理器安装（需要授权时走提权通道）。
 4. **启动服务**：首次运行从 `.example` 模板复制 `bin/data/config/config.yaml` 与 `mediamtx.yml`，启动 Frigate 容器、控制台（8899）与采集，并打开浏览器。启动后的后台镜像刷新不会阻塞进入考试界面。
 
@@ -132,15 +132,15 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 从 GitHub 点 `Code → Download ZIP` 得到的目录没有 `.git`，无法直接 `git pull`。启动器检测到 `bin/launcher.py` 存在但无 `.git` 时，会先把现有代码（不含 `bin/tools`、`bin/data`、录像与导出）完整备份到 `bin/data/backup/pre-git-init-<时间戳>/`，然后 `git init`、关联官方仓库、`git fetch --depth 1` 拉取最新 `main`（终端显示 git 下载进度），最后 `git reset --hard FETCH_HEAD` 对齐。`reset` 只对齐被 Git 跟踪的源码，被忽略的便携工具、配置、录像和导出都会保留。之后每次启动即按普通 Git 仓库自动更新。
 
 **进度条与下载源**
-便携 Python、MinGit、FFmpeg、mediamtx、Frigate 镜像以及 `git fetch` 都在当前终端实时输出进度：交互终端为动态进度条（含已下载/总大小与百分比），被重定向到日志时按每 10% 输出一行。下载优先官方源，失败自动回退国内镜像 / GitHub 加速代理；Frigate 镜像默认走国内可访问的多架构镜像源。
+便携 Python、MinGit、FFmpeg、mediamtx、Frigate 镜像以及 `git fetch` 都在当前终端实时输出彩色进度：交互终端为动态进度条（含已下载/总大小、速度与剩余时间），被重定向到日志时按每 10% 输出一行。多源下载会先并行测速再按速度选择最快源（不会“连上慢源就卡几小时”）：Python 优先 npmmirror / python.org 测速，MinGit 测速清华/南大/北外镜像，FFmpeg/ffprobe 直接走 npmmirror 的 ffmpeg-static 国内高速镜像（Windows / macOS x86_64 / macOS arm64 / Linux 自动识别），MediaMTX 与源码在 GitHub 加速源间测速择优；Frigate 镜像默认走国内可访问的多架构镜像源。
 
 **macOS（含 Apple Silicon M 系列）**
 
-1. 首次运行若弹出「安装命令行开发者工具」（Xcode Command Line Tools，自带 `python3` 与 `git`），点击**安装**，完成后重新双击 `mac启动控制台.command`。
+1. 首次运行若弹出「安装命令行开发者工具」（Xcode Command Line Tools，自带 `python3` 与 `git`），点击**安装**，完成后重新双击 `mac启动控制台.command`。同一个 `.command` 同时适配 Intel x86_64 与 Apple Silicon arm64，无需区分架构。
 2. 若双击 `.command` 被 Gatekeeper 提示「无法打开，因为无法验证开发者」：在 Finder 中**右键点文件 → 打开 → 在弹窗再点「打开」**；或打开「终端」，把文件拖入窗口后回车（等价 `sh mac启动控制台.command`）。
-3. 容器运行时三选一，启动器会自动发现并拉起：
-   - **Kiri**：轻量 Docker 替代（支持 Apple Silicon，默认 vz 虚拟化）。已装 Homebrew 时启动器可执行 `brew install --cask libracoder/kiri/kiri` 自动安装；没有 Homebrew 会打开 <https://runkiri.com/releases/> 下载 Apple Silicon `.dmg`。
-   - **Docker Desktop / OrbStack / Colima**：已安装则直接 `open` 拉起；已配置的 `docker context` 与 `~/.docker/run/docker.sock`、`~/.kiri/run/docker.sock`、`~/.orbstack/run/docker.sock`、`~/.colima/*/docker.sock` 都会被探测。
+3. 容器运行时自动发现并拉起，任意能部署 Frigate 的 Docker 兼容运行时都可以：
+   - 优先探测并使用已安装的 **Kiri / Docker Desktop / OrbStack / Colima / Rancher Desktop / Podman Desktop**（含已配置的 docker context 与常见 socket 路径）。
+   - 如果上述运行时都没有，默认下载并安装官方 **Docker Desktop**（按本机架构自动选择 Intel / Apple Silicon 安装包）。
 4. Frigate 官方镜像为多架构 OCI 镜像，含原生 `linux/arm64`，M 系列可原生运行；个别仅提供 `amd64` 的镜像可在支持 Rosetta 的运行时上模拟运行（启动器会按探测到的架构选择，必要时回退）。
 5. 若启动失败，可在「终端」进入项目目录运行 `python3 bin/docker_runtime.py`，把完整诊断输出回传排查。
 
@@ -149,6 +149,10 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 
 **换行符策略（解决 ZIP 解压后 `.sh/.command` 出现 `^M`、或更新时整文件冲突）**
 仓库通过 `.gitattributes` 统一：`*.sh`、`*.command`、`*.py`、`*.ps1`、`*.yml`、`*.json`、`*.md` 等使用 LF；Windows 的 `*.cmd` / `*.bat` 保留 CRLF（cmd.exe 兼容）。macOS/Linux 启动时还会对入口脚本做一次 LF 自愈。ZIP 由 GitHub 按 Git 中的换行符打包，正常解压即可直接运行；若从 Windows 拷贝导致 `.command` 带 `^M`，可执行 `sed -i '' 's/\r$//' mac启动控制台.command`（macOS）或 `sed -i 's/\r$//' linux启动控制台.sh`（Linux）。
+
+**为什么更新不会破坏正在运行的启动脚本？**
+
+Windows 的 `.cmd` 与 macOS/Linux 的 `.command/.sh` 在启动时会先把自身复制到系统临时目录（Windows 为 `%TEMP%\exam_launcher_*.cmd`，macOS/Linux 为 `$TMPDIR` 或 `/tmp` 下的临时脚本），再从临时副本执行。这样启动过程中 `git` 自动更新就算改写了仓库里的启动脚本，正在运行的进程也不会读到被改写的批处理/终端脚本；仓库里的新版脚本会在下次启动自动生效。
 
 ### 界面操作
 

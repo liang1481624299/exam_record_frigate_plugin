@@ -75,11 +75,11 @@ IMAGE_CANDIDATES = [
     "blakeblackshear/frigate:stable",
 ]
 
-# GitHub 直连失败时依次尝试的加速前缀（拼接完整仓库 URL）
+# 源码/文件下载优先走国内可用的 GitHub 加速前缀，直连只作为兜底
 GITHUB_PROXIES = [
     "https://gh-proxy.com/",
-    "https://ghfast.top/",
     "https://ghproxy.net/",
+    "https://ghfast.top/",
 ]
 
 
@@ -206,8 +206,8 @@ def _git_env():
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=4"
-    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
-    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "8192")
+    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "12")
     return env
 
 
@@ -254,11 +254,13 @@ def ensure_git_repo(cfg, log):
     run([g, "remote", "remove", "origin"], timeout=10, cwd=PROJECT_ROOT)
     run([g, "remote", "add", "origin", source_url], timeout=10, cwd=PROJECT_ROOT)
 
-    candidates = [("GitHub", source_url)]
-    for px in GITHUB_PROXIES:
-        candidates.append(("GitHub 加速", px + source_url))
+    # 压缩包版优先走国内加速，再尝试 GitHub 直连 / Gitee
+    candidates = []
     if cfg.get("gitee_url"):
         candidates.append(("Gitee", cfg["gitee_url"]))
+    for px in GITHUB_PROXIES:
+        candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0], px + source_url))
+    candidates.append(("GitHub 直连", source_url))
 
     fetched = False
     for name, url in candidates:
@@ -306,13 +308,13 @@ def _is_crlf_noise(g):
 def _fetch_sources(cfg, g, env, log):
     """依次从 GitHub / 加速代理 / Gitee fetch main，返回 (ok, source_name, error)。"""
     candidates = []
+    if cfg.get("gitee_url"):
+        candidates.append(("Gitee", cfg["gitee_url"]))
     if cfg.get("github_url"):
-        candidates.append(("GitHub", cfg["github_url"]))
         for px in GITHUB_PROXIES:
             candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0],
                               px + cfg["github_url"]))
-    if cfg.get("gitee_url"):
-        candidates.append(("Gitee", cfg["gitee_url"]))
+        candidates.append(("GitHub 直连", cfg["github_url"]))
     errs = []
     for name, url in candidates:
         log(f"[更新] 尝试从 {name} 获取最新代码…")
@@ -443,7 +445,7 @@ def ensure_docker(cfg, log):
         out.update({"ok": True, "started": True, "message": docker_runtime.describe(info)})
         log("[更新] 容器运行时已就绪：" + out["message"])
     else:
-        out["message"] = "无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima），请先启动后重试"
+        out["message"] = "无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima / Rancher），请先启动后重试"
         log("[更新] " + out["message"])
     return out
 
@@ -567,12 +569,25 @@ def run_on_start(log, manual=False):
         log("[更新] " + status["skipped"])
         return status
 
+    # 先确保 Git 可用（Windows 首次运行会自动从国内高校镜像补齐便携 MinGit）
+    if tools_bootstrap.find_tool("git") is None:
+        log("[更新] 未检测到 Git，先自动补齐（国内镜像测速优先）…")
+        tools_bootstrap.ensure_all(log=log, names=["git"])
+
     gi = git_update(cfg, log)
     status["git"] = gi
     status["steps"].append(gi.get("message", ""))
     if gi.get("updated"):
         status["restart_required"] = True
         status["errors"].append("代码已更新，请重启控制台使新后端生效")
+
+    # 工具版本检查与缺失补齐：FFmpeg 走 npmmirror 高速镜像，避免慢速源卡住
+    try:
+        tools = tools_bootstrap.ensure_all(log=log)
+        status["tools"] = tools
+    except Exception as e:  # noqa: BLE001
+        status["tools"] = check_tools()
+        log("[更新] 工具检查异常：" + str(e)[:120])
 
     dk = ensure_docker(cfg, log)
     status["docker"] = dk
@@ -585,14 +600,6 @@ def run_on_start(log, manual=False):
         status["steps"].append(img.get("message", ""))
         if not img.get("ok"):
             status["errors"].append(img.get("message", "Frigate 镜像不可用"))
-
-    # 工具版本检查与缺失补齐（不阻塞主流程）
-    try:
-        tools = tools_bootstrap.ensure_all(log=log)
-        status["tools"] = tools
-    except Exception as e:  # noqa: BLE001
-        status["tools"] = check_tools()
-        log("[更新] 工具检查异常：" + str(e)[:120])
 
     write_status(status)
     return status
@@ -625,7 +632,7 @@ def main(argv):
 
     def log(msg):
         line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
-        print(line)
+        print(line, flush=True)
         try:
             DATA.mkdir(parents=True, exist_ok=True)
             with open(logf, "a", encoding="utf-8") as fp:

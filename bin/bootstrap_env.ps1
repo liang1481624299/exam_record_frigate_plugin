@@ -11,7 +11,11 @@ $LogFile = Join-Path $DataDir 'bootstrap.log'
 
 function Log([string]$Msg) {
     $line = '[env] ' + $Msg
-    Write-Host $line
+    $color = 'Cyan'
+    if ($Msg -match '失败|错误|无法|异常|取消') { $color = 'Red' }
+    elseif ($Msg -match '就绪|完成|已启动|跳过') { $color = 'Green' }
+    elseif ($Msg -match '等待|未检测|需要|请|安装|自检') { $color = 'Yellow' }
+    Write-Host ('  ◆ ' + $Msg) -ForegroundColor $color
     try { Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8 } catch {}
 }
 
@@ -156,6 +160,11 @@ function Install-DockerDesktop {
 }
 
 Add-DockerPath
+Write-Host ''
+Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+Write-Host '  ◆ 考试录像控制台 · Windows 环境准备' -ForegroundColor Cyan
+Write-Host '    Docker / WSL 自动检测与安装' -ForegroundColor DarkGray
+Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
 Log '环境自检开始（Docker / WSL）...'
 
 # Fast path: Docker already usable (most launches).

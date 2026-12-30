@@ -3,15 +3,17 @@
 """便携/系统小工具的版本检查、缺失补齐与更新（仅标准库，跨平台）。
 
 覆盖：ffmpeg / ffprobe / mediamtx / git / python。
-- Windows：优先复用已验证的 bin/ensure_*.ps1（支持 -Force 更新）。
-- macOS/Linux：mediamtx 从 GitHub Release 下载到 bin/tools；ffmpeg/git 优先系统安装，
-  缺失时尝试 Homebrew / apt / dnf / pacman（按需提权），失败给出中文指引且不阻断 Docker 启动。
+- Windows：便携 Python + 便携 MinGit（清华/南大/北外镜像测速择优）+ 便携 FFmpeg/MediaMTX。
+- macOS/Linux：优先系统已有工具；ffmpeg/ffprobe 缺失时直接从 npmmirror 高速镜像
+  下载 ffmpeg-static 单文件（x86_64 / arm64 自动识别，Mac 两种架构共用同一个 .command）。
+- 所有多源下载都先并行测速，按实测速度从快到慢尝试，避免“连上了但只有几 KB/s”。
 
 用法：
     python3 bin/tools_bootstrap.py check     只检查版本
     python3 bin/tools_bootstrap.py ensure    补齐缺失/过旧工具
-    python3 bin/tools_bootstrap.py update    强制更新可便携更新的工具（mediamtx）
+    python3 bin/tools_bootstrap.py update    强制更新可便携更新的工具
 """
+import gzip
 import json
 import os
 import platform
@@ -42,7 +44,18 @@ MIN_VERSIONS = {
     "git": "2.30.0",
 }
 
-GITHUB_PROXY = "https://gh-proxy.com/"
+GITHUB_PROXIES = [
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+    "https://ghfast.top/",
+]
+MINGIT_VERSION = "2.56.1.2"
+MINGIT_SHA256 = "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
+# ffmpeg-static 6.1.1：单文件 gzip 二进制，npmmirror 主站与 CDN 双地址
+FFMPEG_STATIC_BASE = [
+    ("npmmirror 镜像", "https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.1.1"),
+    ("npmmirror CDN", "https://cdn.npmmirror.com/binaries/ffmpeg-static/b6.1.1"),
+]
 
 
 def platform_key():
@@ -55,14 +68,21 @@ def platform_key():
     return f"linux-{arch}"
 
 
+def ffmpeg_platform_key():
+    """ffmpeg-static 的资源命名使用 x64 / arm64（与 mediamtx 的 amd64 命名不同）。"""
+    m = platform.machine().lower()
+    if IS_WIN:
+        # 暂不区分 Windows ARM64：x64 版本可原生/经系统兼容层运行
+        return "win32-x64"
+    if IS_MAC:
+        return "darwin-arm64" if m in ("arm64", "aarch64") else "darwin-x64"
+    if m in ("aarch64", "arm64"):
+        return "linux-arm64"
+    return "linux-x64"
+
+
 def _exe_name(name):
     return name + (".exe" if IS_WIN else "")
-
-
-def _tool_candidates(name):
-    """bin/tools 优先，其次 PATH。"""
-    exe = _exe_name(name)
-    return [TOOLS_DIR / exe, Path("") / exe]
 
 
 # 便携版工具的子目录布局（MinGit 解压后在 tools/git/cmd 下，便携 Python 在 tools/python 下）
@@ -140,7 +160,6 @@ def check_all():
             "latest": MEDIAMTX_VERSION if name == "mediamtx" else "",
             "need_update": bool(path and is_outdated(name, version)),
         })
-    # python 始终是当前解释器
     result.append({
         "name": "python",
         "ok": True,
@@ -151,6 +170,117 @@ def check_all():
         "need_update": False,
     })
     return result
+
+
+# ---------------------------------------------------------------- FFmpeg（国内高速 gzip 源）
+
+def _gunzip_to(src_gz, dest):
+    dest = Path(dest)
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        with gzip.open(src_gz, "rb") as gz, open(tmp, "wb") as out:
+            shutil.copyfileobj(gz, out, length=1024 * 1024)
+        if tmp.stat().st_size < 1024 * 50:
+            raise IOError("解压后的 FFmpeg 可执行文件异常偏小")
+        os.replace(tmp, dest)
+        if not IS_WIN:
+            os.chmod(dest, 0o755)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def install_ffmpeg(force=False, log=print):
+    """从 npmmirror 高速源安装便携 ffmpeg / ffprobe 到 bin/tools。"""
+    ff = TOOLS_DIR / _exe_name("ffmpeg")
+    fp = TOOLS_DIR / _exe_name("ffprobe")
+    if not force and ff.exists() and fp.exists() \
+            and parse_version(detect_version("ffmpeg", ff)) >= parse_version(MIN_VERSIONS["ffmpeg"]) \
+            and parse_version(detect_version("ffprobe", fp)) >= parse_version(MIN_VERSIONS["ffprobe"]):
+        return True
+    key = ffmpeg_platform_key()
+    TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        for tool in ("ffmpeg", "ffprobe"):
+            target = TOOLS_DIR / _exe_name(tool)
+            if target.exists() and not force:
+                v = detect_version(tool, target)
+                if v and not is_outdated(tool, v):
+                    continue
+            fname = f"{tool}-{key}.gz"
+            urls = [(f"{name}", f"{base}/{fname}") for name, base in FFMPEG_STATIC_BASE]
+            gz_path = TOOLS_DIR / (".dl_" + fname)
+            try:
+                progress.download_first(
+                    urls, gz_path, label=f"FFmpeg {tool}", timeout=120,
+                    head_timeout=6, min_size=1_000_000, progress=True)
+                _gunzip_to(gz_path, target)
+            finally:
+                gz_path.unlink(missing_ok=True)
+            if not detect_version(tool, target):
+                raise RuntimeError(f"{tool} 无法运行（可能架构不匹配）")
+            log(f"  [工具] {tool} 就绪：{detect_version(tool, target)}（国内镜像 ffmpeg-static）")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"  [警告] FFmpeg 便携版下载失败：{str(e)[:200]}")
+        if IS_MAC or IS_LINUX:
+            log("  [工具] 尝试系统包管理器兜底安装 ffmpeg…")
+            return install_system_tool("ffmpeg", log)
+        return False
+
+
+# ---------------------------------------------------------------- MinGit（Windows 便携 Git）
+
+def _mingit_urls():
+    base_name = f"MinGit-{MINGIT_VERSION}-64-bit.zip"
+    official = f"https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/{base_name}"
+    return [
+        ("清华 TUNA 镜像", f"https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
+        ("南大 NJU 镜像", f"https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
+        ("北外 BFSU 镜像", f"https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
+        ("GitHub 直连", official),
+    ] + [(f"加速 {p.split('//')[1].split('/')[0]}", p + official) for p in GITHUB_PROXIES]
+
+
+def install_git_windows(force=False, log=print):
+    target = TOOLS_DIR / "git"
+    if target.joinpath("cmd", "git.exe").exists() and not force:
+        return True
+    TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_zip = TOOLS_DIR / ".dl_mingit.zip"
+    extract_dir = TOOLS_DIR / ".extract_git"
+    try:
+        progress.download_first(
+            _mingit_urls(), tmp_zip, label="便携 Git (MinGit)",
+            expected_sha256=MINGIT_SHA256, timeout=180, head_timeout=6,
+            min_size=20_000_000, progress=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(tmp_zip) as zf:
+            _safe_extract_zip(zf, extract_dir)
+        src = None
+        if (extract_dir / "cmd" / "git.exe").exists():
+            src = extract_dir
+        else:
+            for d in extract_dir.iterdir():
+                if d.is_dir() and (d / "cmd" / "git.exe").exists():
+                    src = d
+                    break
+        if not src:
+            raise RuntimeError("MinGit 压缩包结构异常，未找到 cmd/git.exe")
+        old = TOOLS_DIR / ".git.old"
+        if target.exists():
+            shutil.rmtree(old, ignore_errors=True)
+            target.rename(old)
+        shutil.move(str(src), str(target))
+        shutil.rmtree(old, ignore_errors=True)
+        log(f"  [工具] 便携 Git 就绪：{TOOLS_DIR / 'git' / 'cmd' / 'git.exe'}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"  [警告] 便携 Git 安装失败：{str(e)[:200]}")
+        return False
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- mediamtx 下载
@@ -168,7 +298,9 @@ def _mediamtx_asset():
     if not fname:
         return None, None
     base = f"https://github.com/bluenviron/mediamtx/releases/download/{MEDIAMTX_VERSION}/{fname}"
-    return fname, [base, GITHUB_PROXY + base]
+    urls = [("GitHub 直连", base)]
+    urls += [(f"加速 {p.split('//')[1].split('/')[0]}", p + base) for p in GITHUB_PROXIES]
+    return fname, urls
 
 
 def _is_within(base, target):
@@ -178,7 +310,6 @@ def _is_within(base, target):
     try:
         return os.path.commonpath([base_abs, target_abs]) == base_abs
     except ValueError:
-        # Windows 下跨盘符等情况
         return False
 
 
@@ -200,7 +331,6 @@ def _safe_extract_tar(tf, dest):
     try:
         tf.extractall(dest_abs, filter="data")
     except TypeError:
-        # 旧版 Python 不支持 filter 参数：手动校验全部成员后再按旧行为解压
         for member in tf.getmembers():
             name = member.name.replace("\\", "/")
             unsafe = (name.startswith("/") or (len(name) >= 2 and name[1] == ":")
@@ -222,9 +352,10 @@ def install_mediamtx(force=False, log=print):
     tmp = TOOLS_DIR / (".dl_" + fname)
     try:
         progress.download_first(
-            urls, tmp, label="MediaMTX", timeout=300,
+            urls, tmp, label="MediaMTX", timeout=300, head_timeout=6,
             min_size=1_000_000, progress=True)
-        extract_dir = TOOLS_DIR / (".extract_mediamtx")
+        extract_dir = TOOLS_DIR / ".extract_mediamtx"
+        shutil.rmtree(extract_dir, ignore_errors=True)
         extract_dir.mkdir(exist_ok=True)
         if fname.endswith(".zip"):
             with zipfile.ZipFile(tmp) as zf:
@@ -244,7 +375,7 @@ def install_mediamtx(force=False, log=print):
         if not IS_WIN:
             os.chmod(target, 0o755)
         shutil.rmtree(extract_dir, ignore_errors=True)
-        log(f"  [mediamtx] 已安装 {target}（{MEDIAMTX_VERSION}）")
+        log(f"  [工具] mediamtx 就绪：{target}（{MEDIAMTX_VERSION}）")
         return True
     except Exception as e:  # noqa: BLE001
         log(f"  [mediamtx] 安装失败：{str(e)[:200]}")
@@ -280,7 +411,7 @@ def install_system_tool(name, log=print):
                 log("  [git] 未找到 Homebrew，已请求安装 Xcode 命令行工具（含 git），请在弹窗中点“安装”，完成后重新运行。")
                 progress.run_live(["xcode-select", "--install"], timeout=20)
             else:
-                log("  [ffmpeg] 未找到 Homebrew，请先安装 Homebrew 后执行：brew install ffmpeg")
+                log("  [ffmpeg] 未找到 Homebrew 且便携源不可用，请检查网络后重试。")
             return False
         pkg = "ffmpeg" if name in ("ffmpeg", "ffprobe") else "git"
         return _run_live([brew, "install", pkg], log) == 0
@@ -300,50 +431,44 @@ def install_system_tool(name, log=print):
     return False
 
 
-def _run_ps1(script, force=False, log=print):
-    ps1 = BIN_DIR / script
-    if not ps1.exists():
-        return False
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)]
-    if force:
-        cmd.append("-Force")
-    log(f"  调用 {script} …")
-    return progress.run_live(cmd, timeout=1200) == 0
-
-
-def ensure_all(log=print, auto_install=True):
-    """检查并补齐/更新工具，返回最新 check_all 结果。"""
+def ensure_all(log=print, auto_install=True, names=None):
+    """检查并补齐/更新工具，返回最新 check_all 结果。names 可限定只处理某几项。"""
     rows = check_all()
     if not auto_install:
         return rows
+    wanted = set(names) if names else None
+    handled_ffmpeg = False
     for row in rows:
         name = row["name"]
         if name == "python":
             continue
+        if wanted is not None and name not in wanted:
+            continue
         need = (not row["ok"]) or row.get("need_update")
         if not need:
             continue
-        log(f"  [工具] {name} " + ("缺失，开始补齐…" if not row["ok"] else f"版本 {row['version']} 过旧，开始更新…"))
-        if name == "mediamtx":
-            if IS_WIN:
-                ok = _run_ps1("ensure_mediamtx.ps1", force=row.get("need_update", False), log=log)
-                if not ok:
-                    ok = install_mediamtx(force=row.get("need_update", False), log=log)
-            else:
-                ok = install_mediamtx(force=row.get("need_update", False), log=log)
-            if not ok:
-                log("  [警告] mediamtx 未就绪，摄像头采集链路可能不可用（不影响 Frigate 容器启动）。")
-        elif name in ("ffmpeg", "ffprobe"):
-            if IS_WIN:
-                ok = _run_ps1("ensure_ffmpeg.ps1", force=row.get("need_update", False), log=log)
-            else:
-                ok = install_system_tool("ffmpeg", log)
+        if name in ("ffmpeg", "ffprobe"):
+            if handled_ffmpeg:
+                continue
+            handled_ffmpeg = True
+            # 只要任一缺失/过旧，就一起确保 ffmpeg + ffprobe
+            log("  [工具] 补齐便携 FFmpeg/ffprobe（优先 npmmirror 国内镜像，自动测速）…")
+            ok = install_ffmpeg(force=bool(row.get("need_update")), log=log)
             if not ok:
                 log("  [警告] ffmpeg/ffprobe 未就绪，摄像头采集与视频处理可能不可用。")
-        elif name == "git":
+            continue
+        if name == "mediamtx":
+            log("  [工具] 补齐 MediaMTX（GitHub 多加速源自动测速）…")
+            ok = install_mediamtx(force=bool(row.get("need_update")), log=log)
+            if not ok:
+                log("  [警告] mediamtx 未就绪，摄像头采集链路可能不可用（不影响 Frigate 容器启动）。")
+            continue
+        if name == "git":
             if IS_WIN:
-                ok = _run_ps1("ensure_git.ps1", force=row.get("need_update", False), log=log)
+                log("  [工具] 补齐便携 Git（国内高校镜像测速优先）…")
+                ok = install_git_windows(force=bool(row.get("need_update")), log=log)
             else:
+                log("  [工具] 补齐系统 Git…")
                 ok = install_system_tool("git", log)
             if not ok:
                 log("  [警告] git 未就绪，自动更新代码将跳过（不影响当前版本启动）。")
@@ -365,11 +490,10 @@ def main(argv):
         return 0 if all(r["ok"] for r in rows) else 1
     if cmd == "update":
         install_mediamtx(force=True)
+        install_ffmpeg(force=True)
         if IS_WIN:
-            _run_ps1("ensure_git.ps1", force=True)
-            _run_ps1("ensure_ffmpeg.ps1", force=True)
+            install_git_windows(force=True)
         else:
-            install_system_tool("ffmpeg")
             install_system_tool("git")
         return 0
     print(__doc__)

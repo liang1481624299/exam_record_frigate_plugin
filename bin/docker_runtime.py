@@ -37,8 +37,13 @@ def ensure_path():
     if IS_MAC:
         extra = [
             os.path.expanduser("~/.kiri/bin"),
+            "/Applications/Kiri.app/Contents/MacOS",
+            "/Applications/Kiri.app/Contents/Resources/bin",
             "/Applications/Docker.app/Contents/Resources/bin",
             "/Applications/OrbStack.app/Contents/MacOS",
+            "/Applications/OrbStack.app/Contents/Resources/bin",
+            "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin",
+            "/Applications/Podman Desktop.app/Contents/Resources/bin",
             "/usr/local/bin",
             "/opt/homebrew/bin",
         ]
@@ -50,9 +55,15 @@ def ensure_path():
             os.path.join(pf, "Docker", "Docker", "resources", "bin"),
             os.path.join(pf86, "Docker", "Docker", "resources", "bin"),
             os.path.join(local, "Docker", "Docker", "resources", "bin"),
+            os.path.join(local, "Programs", "Docker", "Docker", "resources", "bin"),
+            os.path.join(local, "Programs", "Rancher Desktop", "resources", "resources", "win32", "bin"),
+            os.path.join(pf, "Rancher Desktop", "resources", "resources", "win32", "bin"),
+            os.path.join(local, "Programs", "Podman", "bin"),
+            os.path.expanduser(r"~\.kiri\bin"),
         ]
     else:
-        extra = ["/usr/bin", "/usr/local/bin", os.path.expanduser("~/.docker/bin")]
+        extra = ["/usr/bin", "/usr/local/bin", "/snap/bin", os.path.expanduser("~/.docker/bin"),
+                 os.path.expanduser("~/.rd/bin")]
     cur = os.environ.get("PATH", "")
     parts = cur.split(os.pathsep) if cur else []
     add = [p for p in extra if p and os.path.isdir(p) and p not in parts]
@@ -120,16 +131,27 @@ def socket_candidates():
             "/var/run/docker.sock",
             str(home / ".kiri/run/docker.sock"),
             str(home / ".orbstack/run/docker.sock"),
+            str(home / ".rd/docker.sock"),
+            str(home / ".docker/desktop/docker.sock"),
         ]
     elif IS_LINUX:
         cands += [
             "/var/run/docker.sock",
             str(home / ".docker/run/docker.sock"),
             str(home / ".docker/desktop/docker.sock"),
+            str(home / ".rd/docker.sock"),
+            str(home / ".podman/podman.sock"),
+            "/run/podman/podman.sock",
+            os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%s" % os.getuid()),
+                         "podman/podman.sock"),
         ]
     colima = home / ".colima"
     if colima.is_dir():
         cands += [str(p / "docker.sock") for p in sorted(colima.glob("*/docker.sock"))]
+    # Lima / Colima 新版 socket 位于 ~/.lima/<name>/sock/docker.sock
+    lima = home / ".lima"
+    if lima.is_dir():
+        cands += [str(p) for p in sorted(lima.glob("*/sock/docker.sock"))]
     seen = set()
     result = []
     for p in cands:
@@ -162,9 +184,13 @@ def _kind_from(name="", endpoint="", sock=""):
         return "kiri"
     if "orbstack" in blob:
         return "orbstack"
-    if "colima" in blob:
+    if "colima" in blob or "lima" in blob:
         return "colima"
-    if "docker-desktop" in blob or "docker" in blob:
+    if "rancher" in blob or "/.rd/" in blob:
+        return "rancher"
+    if "podman" in blob:
+        return "podman"
+    if "docker-desktop" in blob or "/.docker/" in blob or "docker_engine" in blob:
         return "docker-desktop"
     return "docker"
 
@@ -241,14 +267,20 @@ def _docker_desktop_exe():
             if p and Path(p).exists():
                 return p
     elif IS_MAC:
-        p = "/Applications/Docker.app/Contents/MacOS/Docker Desktop"
-        if Path(p).exists():
-            return p
+        for p in (
+            "/Applications/Docker.app/Contents/MacOS/Docker Desktop",
+            "/Applications/Kiri.app/Contents/MacOS/Kiri",
+            "/Applications/OrbStack.app/Contents/MacOS/OrbStack",
+            "/Applications/Rancher Desktop.app/Contents/MacOS/Rancher Desktop",
+            "/Applications/Podman Desktop.app/Contents/MacOS/Podman Desktop",
+        ):
+            if Path(p).exists():
+                return p
     return None
 
 
 def start_runtime(log=print):
-    """尝试启动已安装但未运行的容器运行时。返回是否成功发起启动。"""
+    """尝试启动已安装但未运行的容器运行时（Kiri / Docker Desktop / OrbStack / Rancher / Podman / Colima）。"""
     if IS_MAC:
         kiri_cli = Path.home() / ".kiri" / "bin" / "kiri"
         if kiri_cli.exists():
@@ -257,31 +289,26 @@ def start_runtime(log=print):
             time.sleep(2)
             if find_runtime():
                 return True
-        if _app_exists("Kiri"):
-            log("正在启动 Kiri…")
-            subprocess.Popen(["open", "-a", "Kiri"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-        if _app_exists("Docker"):
-            log("正在启动 Docker Desktop（首次启动可能需要 1–3 分钟）…")
-            subprocess.Popen(["open", "-a", "Docker"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-        if _app_exists("OrbStack"):
-            log("正在启动 OrbStack…")
-            subprocess.Popen(["open", "-a", "OrbStack"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
+        for app in ("Kiri", "Docker", "OrbStack", "Rancher Desktop", "Podman Desktop"):
+            if _app_exists(app):
+                label = "Docker Desktop（首次启动可能需要 1–3 分钟）" if app == "Docker" else app
+                log(f"正在启动 {label}…")
+                try:
+                    subprocess.Popen(["open", "-a", app],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    continue
+                return True
         if shutil.which("colima"):
             log("正在启动 Colima 虚拟机…")
             rc, _, err = run(["colima", "start"], timeout=300)
             if rc != 0:
                 log("Colima 启动失败：" + (err or "")[-200:])
-            return True
+            return rc == 0
         return False
 
     if IS_LINUX:
-        # 先尝试免密直接启动（root / polkit）；失败则通过 elevate 走 sudo 交互授权
+        # 先尝试免密直接启动（root / systemd / service）；失败则通过 elevate 走 sudo 授权
         rc, _, _ = run(["systemctl", "start", "docker"], timeout=40)
         if rc == 0:
             return True
@@ -292,64 +319,198 @@ def start_runtime(log=print):
         except Exception:  # noqa: BLE001
             pass
         rc, _, _ = run(["service", "docker", "start"], timeout=40)
-        return rc == 0
+        if rc == 0:
+            return True
+        # 容器/无 systemd 环境兜底：直接后台启动 dockerd
+        dockerd = shutil.which("dockerd") or ("/usr/bin/dockerd" if Path("/usr/bin/dockerd").exists() else None)
+        if dockerd:
+            log("未检测到 systemd，尝试直接后台启动 dockerd…")
+            log_path = Path.home() / ".exam_dockerd.log"
+            cmd = [dockerd]
+            if os.geteuid() != 0:
+                sudo = shutil.which("sudo")
+                if sudo:
+                    check = subprocess.run([sudo, "-n", "true"], capture_output=True, timeout=5)
+                    if check.returncode == 0:
+                        cmd = [sudo, "-n", dockerd]
+                    else:
+                        try:
+                            import elevate
+                            # 非免密场景直接交给后续等待/提权提示，不在此处阻塞
+                            pass
+                        except Exception:
+                            pass
+            try:
+                with open(log_path, "ab") as fp:
+                    subprocess.Popen(cmd, stdout=fp, stderr=fp, stdin=subprocess.DEVNULL,
+                                     start_new_session=True)
+                time.sleep(2)
+                return True
+            except Exception as e:  # noqa: BLE001
+                log("直接启动 dockerd 失败：" + str(e)[:160])
+        return False
 
     if IS_WIN:
         exe = _docker_desktop_exe()
-        if exe:
+        if exe and "Docker Desktop.exe" in exe:
             log("正在启动 Docker Desktop…")
             subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
+        # 其他兼容运行时（Rancher Desktop / Podman Desktop / Kiri）
+        local = os.environ.get("LOCALAPPDATA", "")
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        for p in (
+            os.path.join(local, "Programs", "Rancher Desktop", "Rancher Desktop.exe"),
+            os.path.join(local, "Programs", "Kiri", "Kiri.exe"),
+            os.path.join(pf, "Rancher Desktop", "Rancher Desktop.exe"),
+        ):
+            if p and Path(p).exists():
+                log("正在启动 " + Path(p).stem + "…")
+                subprocess.Popen([p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
         return False
     return False
 
 
-def install_kiri(log=print):
-    """macOS 上未安装任何运行时时，优先用 Homebrew 安装 Kiri（用户选定的轻量方案）。"""
-    if not IS_MAC:
-        return False
-    brew = shutil.which("brew")
-    if not brew:
-        for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
-            if Path(p).exists():
-                brew = p
-                break
-    if not brew:
-        log("未检测到 Homebrew，正在打开 Kiri 官方下载页，请下载 Apple Silicon 版 .dmg 安装后重新运行…")
+def _docker_desktop_url():
+    if IS_WIN:
+        return "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe"
+    if IS_MAC:
+        m = platform.machine().lower()
+        arch = "arm64" if m in ("arm64", "aarch64") else "amd64"
+        return f"https://desktop.docker.com/mac/main/{arch}/Docker.dmg"
+    return ""
+
+
+def _install_docker_desktop_mac(log=print):
+    """macOS 无任何可用容器运行时：下载并安装官方 Docker Desktop。"""
+    url = _docker_desktop_url()
+    dmg = Path.home() / "Downloads" / "Docker.dmg"
+    try:
+        import progress
+        log("未检测到任何容器运行时，正在从 Docker 官方下载 Docker Desktop（约 500 MB）…")
+        progress.download(url, dmg, label="Docker Desktop (官方)", timeout=60)
+        mount = Path("/tmp/exam_docker_dmg")
+        run(["hdiutil", "detach", str(mount), "-quiet"], timeout=20)
+        mount.mkdir(parents=True, exist_ok=True)
+        rc, _, err = run(["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mount), str(dmg)], timeout=120)
+        if rc != 0:
+            log("挂载 Docker.dmg 失败：" + (err or "")[-200:])
+            return False
+        src = mount / "Docker.app"
+        dest = Path("/Applications/Docker.app")
         try:
-            subprocess.Popen(["open", "https://runkiri.com/releases/"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            subprocess.run(["ditto", str(src), str(dest)], check=True, capture_output=True)
         except Exception:
-            pass
+            try:
+                import elevate
+                elevate.run_admin(["ditto", str(src), str(dest)], timeout=300)
+            except Exception as e:  # noqa: BLE001
+                log("复制 Docker.app 到 /Applications 失败：" + str(e)[:160])
+                log("已打开 Docker.dmg，请把 Docker 拖入 Applications 后重新运行启动脚本。")
+                subprocess.Popen(["open", str(dmg)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                run(["hdiutil", "detach", str(mount), "-quiet"], timeout=20)
+                return False
+        finally:
+            run(["hdiutil", "detach", str(mount), "-quiet"], timeout=20)
+        subprocess.Popen(["open", "-a", "Docker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log("下载/安装 Docker Desktop 失败：" + str(e)[:200])
+        log("请手动从 https://www.docker.com/products/docker-desktop/ 安装后重试。")
         return False
-    log("未检测到容器运行时，使用 Homebrew 安装 Kiri（轻量 Docker 替代，仅几十 MB）…")
-    rc, out, err = run([brew, "install", "--cask", "libracoder/kiri/kiri"], timeout=900)
-    if rc != 0:
-        log("Homebrew 安装 Kiri 失败：" + ((err or out) or "")[-300:])
-        return False
-    kiri = Path.home() / ".kiri" / "bin" / "kiri"
-    if kiri.exists():
-        run([str(kiri), "setup", "--use"], timeout=60)
-    subprocess.Popen(["open", "-a", "Kiri"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return True
+
+
+def _install_docker_desktop_win(log=print):
+    winget = shutil.which("winget")
+    if winget:
+        log("未检测到容器运行时，正在通过 winget 安装官方 Docker Desktop…")
+        rc = subprocess.run([winget, "install", "--id", "Docker.DockerDesktop", "-e",
+                             "--silent", "--accept-package-agreements",
+                             "--accept-source-agreements"], timeout=1800).returncode
+        if rc == 0:
+            subprocess.Popen([_docker_desktop_exe() or "Docker Desktop.exe"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    exe = Path(os.environ.get("TEMP", str(Path.home()))) / "DockerDesktopInstaller.exe"
+    try:
+        import progress
+        log("正在从 Docker 官方下载 Docker Desktop 安装包（约 500 MB）…")
+        progress.download(_docker_desktop_url(), exe, label="Docker Desktop (官方)", timeout=60)
+        args = [str(exe), "install", "--quiet", "--accept-license"]
+        try:
+            import elevate
+            rc = elevate.run_admin(args, timeout=1800)
+        except Exception:
+            rc = subprocess.run(args, timeout=1800).returncode
+        if rc == 0:
+            subprocess.Popen([_docker_desktop_exe() or "Docker Desktop.exe"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    except Exception as e:  # noqa: BLE001
+        log("安装 Docker Desktop 失败：" + str(e)[:200])
+    log("请手动安装 Docker Desktop：https://www.docker.com/products/docker-desktop/")
+    return False
+
+
+def _install_docker_engine_linux(log=print):
+    """Linux 服务器无运行时：通过系统包管理器安装 Docker Engine / Compose 插件。"""
+    log("未检测到容器运行时，正在安装 Docker Engine（Linux 服务器标准方案）…")
+    try:
+        import tools_bootstrap
+        if shutil.which("apt-get"):
+            rc = tools_bootstrap._admin_live(["apt-get", "update"], log)
+            if rc != 0:
+                return False
+            if tools_bootstrap._admin_live(["apt-get", "install", "-y", "docker.io"], log) != 0:
+                return False
+            # Compose v2 插件（不同发行版包名不同，失败不致命，启动器也会兼容 docker-compose）
+            tools_bootstrap._admin_live(["apt-get", "install", "-y", "docker-compose-v2"], log)
+            return True
+        if shutil.which("dnf"):
+            return tools_bootstrap._admin_live(["dnf", "install", "-y", "docker", "docker-compose"], log) == 0
+        if shutil.which("pacman"):
+            return tools_bootstrap._admin_live(["pacman", "-S", "--noconfirm", "docker", "docker-compose"], log) == 0
+        if shutil.which("apk"):
+            return tools_bootstrap._admin_live(["apk", "add", "docker", "docker-cli-compose"], log) == 0
+    except Exception as e:  # noqa: BLE001
+        log("安装 Docker Engine 失败：" + str(e)[:200])
+    return False
+
+
+def install_docker_desktop(log=print):
+    """没有任何可用运行时时：Mac/Windows 默认下载官方 Docker Desktop；Linux 安装 Docker Engine。"""
+    if IS_MAC:
+        return _install_docker_desktop_mac(log)
+    if IS_WIN:
+        return _install_docker_desktop_win(log)
+    if IS_LINUX:
+        return _install_docker_engine_linux(log)
+    return False
 
 
 def ensure_runtime(log=print, timeout=DEFAULT_TIMEOUT, auto_install=True):
-    """总入口：发现 → 拉起 → 等待 →（macOS 无运行时时）安装 Kiri。成功返回 info。"""
+    """总入口：发现 → 拉起已安装运行时 → 等待 → 都没有时安装官方 Docker Desktop / Engine。成功返回 info。"""
+    ensure_path()
     info = find_runtime()
     if info:
         apply_runtime(info)
         return info
 
     started = start_runtime(log)
-    if not started and auto_install and IS_MAC:
-        if install_kiri(log):
+    if not started and auto_install:
+        if install_docker_desktop(log):
+            # 安装后刷新 PATH 与 CLI，并尝试拉起（部分安装器会自动启动）
+            ensure_path()
             start_runtime(log)
 
     deadline = time.time() + timeout
     last_log = 0
     while time.time() < deadline:
         time.sleep(4)
+        ensure_path()
         info = find_runtime()
         if info:
             apply_runtime(info)

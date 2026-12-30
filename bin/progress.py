@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""终端进度条 / 实时子进程 / 多源下载工具（仅标准库，Windows / macOS / Linux 通用）。
+"""终端进度条 / 多源测速下载 / 实时子进程工具（仅标准库，Windows / macOS / Linux 通用）。
 
-- download()：带百分比、速度、ETA 的流式下载，临时文件写完再替换。
-- download_first()：多源依次尝试，支持 SHA-256 校验。
-- run_live()：不捕获输出，子进程直接继承终端（docker pull / git fetch 自带进度条）。
+- download()：带百分比、速度、ETA 的彩色进度条，临时文件写完再替换。
+- probe_sources()：并行对多个下载源做小范围测速，挑最快的源，避免“能连上但只有几 KB/s”。
+- download_first()：先测速排序，再按快慢依次尝试，支持 SHA-256 校验。
+- run_live()：实时继承终端运行 docker pull / git fetch 等命令。
 """
+import concurrent.futures
 import hashlib
 import os
 import shutil
@@ -17,6 +19,34 @@ from pathlib import Path
 
 IS_WIN = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+_VT_OK = True
+if IS_WIN and sys.stdout is not None and sys.stdout.isatty():
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        else:
+            _VT_OK = False
+    except Exception:
+        _VT_OK = False
+
+_USE_COLOR = bool(sys.stdout is not None and sys.stdout.isatty() and _VT_OK
+                  and os.environ.get("NO_COLOR") is None)
+
+
+def _c(text, code):
+    if not _USE_COLOR:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _terminal_unicode():
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
+    return ("utf" in enc) or IS_WIN
 
 
 def human_size(num):
@@ -37,6 +67,18 @@ def human_rate(bps):
     return human_size(bps) + "/s"
 
 
+def human_eta(sec):
+    try:
+        sec = max(0, int(sec))
+    except Exception:
+        return "-"
+    if sec >= 3600:
+        return f"{sec // 3600}h{(sec % 3600) // 60:02d}m"
+    if sec >= 60:
+        return f"{sec // 60}m{sec % 60:02d}s"
+    return f"{sec}s"
+
+
 def _term_width():
     try:
         return max(40, shutil.get_terminal_size((80, 24)).columns)
@@ -45,9 +87,9 @@ def _term_width():
 
 
 class ProgressBar:
-    """简单的 ASCII 进度条；非 TTY（日志重定向）时每 10% 打印一行。"""
+    """彩色进度条；非 TTY（日志重定向）时每 10% 打印一行。"""
 
-    def __init__(self, total=0, label="", width=26, stream=None):
+    def __init__(self, total=0, label="", width=24, stream=None):
         self.total = int(total or 0)
         self.label = label or ""
         self.width = width
@@ -56,40 +98,49 @@ class ProgressBar:
         self.done = 0
         self._last_pct = -10
         self.is_tty = bool(getattr(self.stream, "isatty", lambda: False)())
+        self.unicode = _terminal_unicode()
 
-    def update(self, done):
+    def update(self, done, force=False):
         self.done = int(done)
-        if self.total > 0:
-            pct = min(100.0, self.done * 100.0 / self.total)
-        else:
-            pct = 0.0
+        pct = min(100.0, self.done * 100.0 / self.total) if self.total > 0 else 0.0
         elapsed = max(0.001, time.time() - self.t0)
         speed = self.done / elapsed
         if self.is_tty:
+            now = time.time()
+            if not force and now - getattr(self, "_last_draw", 0) < 0.08:
+                return
+            self._last_draw = now
             if self.total > 0:
                 filled = int(self.width * pct / 100.0)
-                bar = "#" * filled + "-" * (self.width - filled)
+                if self.unicode:
+                    bar = _c("█" * filled, "96") + _c("░" * (self.width - filled), "90")
+                else:
+                    bar = _c("#" * filled, "96") + _c("-" * (self.width - filled), "90")
                 eta = (self.total - self.done) / speed if speed > 0 else 0
-                msg = (f"\r  {self.label} [{bar}] {pct:5.1f}%  "
+                msg = (f"\r  \033[K{_c(self.label, '1')} [{bar}] {pct:5.1f}%  "
                        f"{human_size(self.done)}/{human_size(self.total)}  "
-                       f"{human_rate(speed)}  ETA {int(eta)}s")
+                       f"{_c(human_rate(speed), '92')}  剩余 {human_eta(eta)}")
             else:
-                msg = (f"\r  {self.label} {human_size(self.done)}  "
-                       f"{human_rate(speed)}")
-            self.stream.write(msg[:_term_width()])
+                msg = (f"\r  \033[K{_c(self.label, '1')} {human_size(self.done)}  "
+                       f"{_c(human_rate(speed), '92')}")
+            self.stream.write(msg[:_term_width() + 64])
             self.stream.flush()
         else:
             pct_int = int(pct // 10 * 10)
-            if self.total > 0 and pct_int >= self._last_pct + 10:
+            if force or (self.total > 0 and pct_int >= self._last_pct + 10):
                 self._last_pct = pct_int
-                self.stream.write(
-                    f"  {self.label} {pct_int}%  {human_size(self.done)}/{human_size(self.total)}\n")
+                if self.total > 0:
+                    self.stream.write(
+                        f"  {self.label} {min(100, pct_int)}%  "
+                        f"{human_size(self.done)}/{human_size(self.total)}\n")
+                else:
+                    self.stream.write(f"  {self.label} {human_size(self.done)}\n")
                 self.stream.flush()
 
     def finish(self, ok=True):
         if self.is_tty:
-            if self.total > 0:
-                self.update(self.total)
+            if self.total > 0 and self.done < self.total:
+                self.update(self.total, force=True)
             self.stream.write("\n")
             self.stream.flush()
         elif ok:
@@ -97,16 +148,19 @@ class ProgressBar:
             self.stream.flush()
 
 
-def _http_open(url, timeout=60, head=False):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "exam-record-launcher/1.0 (cross-platform; +https://github.com/liang1481624299/exam_record_frigate_plugin)",
+def _http_open(url, timeout=30, head=False, headers=None):
+    hdr = {
+        "User-Agent": "exam-record-launcher/2.0 (cross-platform; +https://github.com/liang1481624299/exam_record_frigate_plugin)",
         "Accept": "*/*",
-    }, method="HEAD" if head else "GET")
+    }
+    if headers:
+        hdr.update(headers)
+    req = urllib.request.Request(url, headers=hdr, method="HEAD" if head else "GET")
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def download(url, dest, label="下载", timeout=60, expected_sha256=None, progress=True):
-    """流式下载到 dest（先写 dest + '.part'，完成后原子替换）。成功返回 dest。"""
+def download(url, dest, label="下载", timeout=30, expected_sha256=None, progress=True):
+    """流式下载到 dest（先写 dest.part，完成后原子替换）。成功返回 dest。"""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
@@ -155,29 +209,93 @@ def url_reachable(url, timeout=8):
         return False
 
 
-def download_first(urls, dest, label="下载", expected_sha256=None, timeout=60,
-                   head_timeout=8, progress=True, min_size=0):
-    """按顺序尝试多个下载源；每个源先探测可达性，失败自动切换。全部失败抛出最后一个异常。"""
-    last_err = None
+def probe_source(url, timeout=6, bytes_limit=512 * 1024):
+    """读取最多 bytes_limit 字节并测速。成功返回 dict(speed=bytes/s, bytes=got)，失败返回 None。"""
+    t0 = time.monotonic()
+    got = 0
+    try:
+        headers = {"Range": f"bytes=0-{bytes_limit - 1}"}
+        with _http_open(url, timeout=timeout, headers=headers) as resp:
+            code = getattr(resp, "status", 200)
+            if code >= 400:
+                return None
+            while got < bytes_limit:
+                if time.monotonic() - t0 > timeout:
+                    break
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                got += len(chunk)
+    except Exception:
+        if got <= 0:
+            return None
+    dt = max(0.001, time.monotonic() - t0)
+    if got <= 0:
+        return None
+    return {"speed": got / dt, "bytes": got, "seconds": dt}
+
+
+def _normalize_sources(urls):
+    items = []
     for idx, item in enumerate(urls):
         if isinstance(item, (tuple, list)):
-            name, url = item[0], item[1]
+            name, url = str(item[0]), str(item[1])
         else:
-            name, url = f"源{idx + 1}", item
+            name, url = f"源{idx + 1}", str(item)
+        items.append((name, url))
+    return items
+
+
+def probe_sources(urls, timeout=6, bytes_limit=512 * 1024, show=True):
+    """并行测速所有源，返回 [(name, url, speed_or_None)]，按速度从快到慢排序（不可达/失败排后）。"""
+    items = _normalize_sources(urls)
+    results = []
+    if not items:
+        return results
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        futs = {pool.submit(probe_source, url, timeout, bytes_limit): (name, url)
+                for name, url in items}
+        for fut in concurrent.futures.as_completed(futs):
+            name, url = futs[fut]
+            try:
+                res = fut.result()
+            except Exception:
+                res = None
+            results.append((name, url, res["speed"] if res else None))
+    results.sort(key=lambda x: (x[2] is None, -(x[2] or 0)))
+    if show and len(results) > 1:
+        parts = []
+        for name, _, speed in results:
+            if speed is None:
+                parts.append(f"{name} 不可达")
+            else:
+                parts.append(f"{name} {human_rate(speed)}")
+        print("  " + _c("[测速]", "96") + " " + "  |  ".join(parts))
+    return results
+
+
+def download_first(urls, dest, label="下载", expected_sha256=None, timeout=60,
+                   head_timeout=6, progress=True, min_size=0, probe=True):
+    """先并行测速，再从最快的源开始下载；失败自动切下一个。全部失败抛出异常。"""
+    last_err = None
+    raw = _normalize_sources(urls)
+    if probe and len(raw) > 1:
+        probed = probe_sources(raw, timeout=head_timeout, show=True)
+        ordered = [(n, u) for n, u, _ in probed]
+    else:
+        ordered = raw
+    for idx, (name, url) in enumerate(ordered):
         try:
-            if not url_reachable(url, head_timeout):
-                print(f"  [{label}] {name} 不可达，尝试下一个源…")
-                continue
             print(f"  [{label}] 正在从 {name} 下载…")
             download(url, dest, label=f"{label} · {name}", timeout=timeout,
                      expected_sha256=expected_sha256, progress=progress)
             if min_size and dest.exists() and dest.stat().st_size < min_size:
                 raise IOError(f"文件过小（{dest.stat().st_size} 字节），疑似下载不完整")
-            print(f"  [{label}] 完成：{dest.name}（{human_size(dest.stat().st_size)}）")
+            print("  " + _c("[完成]", "92") + f" {label}：{dest.name}（{human_size(dest.stat().st_size)}）")
             return dest
         except Exception as e:  # noqa: BLE001 - 多源回退需要吞掉单源异常
             last_err = e
-            print(f"  [{label}] {name} 下载失败：{str(e)[:160]}")
+            print("  " + _c("[警告]", "93") + f" {name} 下载失败：{str(e)[:160]}")
             try:
                 Path(dest).unlink(missing_ok=True)
             except Exception:

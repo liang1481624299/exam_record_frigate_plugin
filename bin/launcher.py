@@ -48,27 +48,11 @@ CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 
 def ensure_docker_path():
-    """补上 Docker Desktop / Kiri 的 CLI 安装路径（默认可能不在 PATH 里）。"""
-    extra = []
-    if IS_MAC:
-        extra = [
-            os.path.expanduser("~/.kiri/bin"),
-            "/Applications/Docker.app/Contents/Resources/bin",
-            "/usr/local/bin",
-            "/opt/homebrew/bin",
-        ]
-    elif IS_WIN:
-        extra = [
-            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources", "bin"),
-            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Docker", "Docker", "resources", "bin"),
-            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Docker", "Docker", "resources", "bin"),
-        ]
-    if extra:
-        cur = os.environ.get("PATH", "")
-        parts = cur.split(os.pathsep) if cur else []
-        add = [p for p in extra if p and os.path.isdir(p) and p not in parts]
-        if add:
-            os.environ["PATH"] = os.pathsep.join(add + parts)
+    """补上 Docker Desktop / Kiri / OrbStack / Rancher / Podman 的 CLI 安装路径。"""
+    try:
+        docker_runtime.ensure_path()
+    except Exception:
+        pass
 
 
 ensure_docker_path()
@@ -338,8 +322,10 @@ def run_auto_update():
     ui.step(1, 4, "检查代码更新与运行环境")
     rc = 0
     try:
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
         rc = subprocess.run([sys.executable, str(upd), "--on-start"],
-                            cwd=str(ROOT), timeout=1800).returncode
+                            cwd=str(ROOT), timeout=1800, env=env).returncode
     except subprocess.TimeoutExpired:
         rc = 124
     except Exception as e:  # noqa: BLE001
@@ -472,13 +458,18 @@ def cmd_start(args):
             ui.warn("自动更新检查异常，继续启动：" + str(e)[:160])
     else:
         ui.step(1, 4, "跳过代码更新检查（EXAM_SKIP_UPDATE=1）")
+        try:
+            import tools_bootstrap
+            tools_bootstrap.ensure_all(log=ui.info, names=["git", "ffmpeg", "ffprobe", "mediamtx"])
+        except Exception as e:  # noqa: BLE001
+            ui.warn("工具检查异常：" + str(e)[:120])
 
     ui.step(2, 4, "检查容器运行时并启动 Frigate 容器")
     runtime = docker_runtime.ensure_runtime(log=ui.info, timeout=240, auto_install=True)
     if not runtime:
-        ui.error("无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima）")
+        ui.error("无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima / Rancher）")
         if IS_MAC:
-            ui.info("可安装轻量 Kiri：brew install --cask libracoder/kiri/kiri，或启动 Docker Desktop 后重试")
+            ui.info("未检测到已有运行时且自动安装未完成，请确认已安装官方 Docker Desktop 后重试")
         elif IS_WIN:
             ui.info("请启动 Docker Desktop（首次使用需等待 WSL2 与 Docker 初始化）后重试")
         else:

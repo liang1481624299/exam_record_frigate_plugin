@@ -1,11 +1,22 @@
 ﻿# Portable Python bootstrap for Windows (no system install, no admin).
-# Tries the official python.org zip first, then falls back to the npmmirror mirror.
-# 支持 -Force 强制重新下载（供 tools_bootstrap.py 版本更新调用）。
+# 国内 npmmirror 与 python.org 官方源并行测速，优先使用速度更快的源；
+# 支持 -Force 强制重新下载。
 param([switch]$Force)
 $ErrorActionPreference = 'Stop'
 $Target = Join-Path $PSScriptRoot 'tools\python'
 $Exe = Join-Path $Target 'python.exe'
 if ((Test-Path -LiteralPath $Exe) -and -not $Force) { exit 0 }
+
+function Write-Banner {
+    Write-Host ''
+    Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+    Write-Host '  ◆ 考试录像控制台 · 便携 Python 准备' -ForegroundColor Cyan
+    Write-Host '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━' -ForegroundColor Cyan
+}
+function Write-Step([string]$Msg) { Write-Host ('  ◆ ' + $Msg) -ForegroundColor Cyan }
+function Write-Ok([string]$Msg) { Write-Host ('  ✔ ' + $Msg) -ForegroundColor Green }
+function Write-Warn2([string]$Msg) { Write-Host ('  ▲ ' + $Msg) -ForegroundColor Yellow }
+function Write-Err2([string]$Msg) { Write-Host ('  ✖ ' + $Msg) -ForegroundColor Red }
 
 function Invoke-Download {
     param([string]$Url, [string]$OutFile, [int]$TimeoutSec = 600)
@@ -14,22 +25,45 @@ function Invoke-Download {
         # curl 原生进度条直接输出到控制台；不重定向 stderr，避免 PS5.1 把进度记录当成错误
         & curl.exe -L --fail --retry 2 --connect-timeout 10 --progress-bar -o $OutFile $Url
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) { return $true }
-        Write-Host '[env] curl download failed, falling back to PowerShell...'
+        Write-Warn2 'curl 下载失败，回退 PowerShell 下载...'
     }
     try {
         $ProgressPreference = 'Continue'
         Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
         return (Test-Path -LiteralPath $OutFile)
     } catch {
-        Write-Host ('[env] download failed: ' + $_.Exception.Message)
+        Write-Warn2 ('下载失败：' + $_.Exception.Message)
         return $false
     }
 }
 
+function Measure-UrlSpeed([string]$Url) {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { return 0.0 }
+    try {
+        $out = & curl.exe -L -s --max-time 6 --range 0-524287 -o NUL -w '%{speed_download}' $Url 2>$null
+        $val = 0.0
+        if ([double]::TryParse(([string]$out).Trim(), [ref]$val)) { return $val }
+    } catch {}
+    return 0.0
+}
+
+Write-Banner
 $Sources = @(
-    @{ Name = 'official python.org'; Url = 'https://www.python.org/ftp/python/3.13.5/python-3.13.5-embed-amd64.zip' },
-    @{ Name = 'domestic mirror npmmirror'; Url = 'https://registry.npmmirror.com/-/binary/python/3.13.5/python-3.13.5-embed-amd64.zip' }
+    @{ Name = 'npmmirror 国内镜像'; Url = 'https://registry.npmmirror.com/-/binary/python/3.13.5/python-3.13.5-embed-amd64.zip' },
+    @{ Name = 'python.org 官方源'; Url = 'https://www.python.org/ftp/python/3.13.5/python-3.13.5-embed-amd64.zip' }
 )
+
+Write-Step '正在测速 Python 下载源（各取前 512 KB，最多等 6 秒）...'
+foreach ($S in $Sources) {
+    $S.Speed = Measure-UrlSpeed $S.Url
+}
+$ProbeText = ($Sources | ForEach-Object {
+    if ($_.Speed -gt 0) { '{0} {1:N1} MB/s' -f $_.Name, ($_.Speed / 1MB) } else { '{0} 不可达/超时' -f $_.Name }
+}) -join '  |  '
+Write-Host ('  [测速] ' + $ProbeText) -ForegroundColor Cyan
+$Sources = $Sources | Sort-Object -Property @{ Expression = { $_.Speed }; Descending = $true }
+
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_py_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
 $Zip = Join-Path $Tmp 'python.zip'
@@ -38,15 +72,7 @@ foreach ($Source in $Sources) {
     $Url = $Source.Url
     $Name = $Source.Name
     try {
-        $Reachable = $false
-        try {
-            Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 8 | Out-Null
-            $Reachable = $true
-        } catch {
-            Write-Host ("[env] {0} unreachable, trying next source..." -f $Name)
-        }
-        if (-not $Reachable) { continue }
-        Write-Host ("[env] Downloading portable Python from {0}..." -f $Name)
+        Write-Step ("正在从 {0} 下载便携 Python（约 11 MB）..." -f $Name)
         if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue }
         if (Invoke-Download -Url $Url -OutFile $Zip -TimeoutSec 300) {
             if ((Test-Path -LiteralPath $Zip) -and ((Get-Item -LiteralPath $Zip).Length -gt 5000000)) {
@@ -55,24 +81,25 @@ foreach ($Source in $Sources) {
             }
         }
     } catch {
-        Write-Host ("[env] Download failed from {0}, trying next source..." -f $Name)
+        Write-Warn2 ("{0} 下载失败，尝试下一个源..." -f $Name)
     }
 }
 if (-not $Ok) {
-    Write-Host '[env] Cannot download portable Python. Check network or use the offline bundle.'
+    Write-Err2 '无法下载便携 Python，请检查网络或使用离线部署包。'
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
 $Extract = Join-Path $Tmp 'py'
 try {
+    Write-Step '正在解压便携 Python...'
     Expand-Archive -LiteralPath $Zip -DestinationPath $Extract -Force
 } catch {
-    Write-Host ('[env] Extract failed: ' + $_.Exception.Message)
+    Write-Err2 ('解压失败：' + $_.Exception.Message)
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Extract 'python.exe'))) {
-    Write-Host '[env] Invalid Python package.'
+    Write-Err2 '便携 Python 压缩包结构异常。'
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
@@ -84,8 +111,8 @@ if (Test-Path -LiteralPath $Target) {
 Move-Item -LiteralPath $Extract -Destination $Target
 Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 if (-not (Test-Path -LiteralPath $Exe)) {
-    Write-Host '[env] Portable Python setup failed.'
+    Write-Err2 '便携 Python 安装失败。'
     exit 1
 }
-Write-Host '[env] Portable Python ready.'
+Write-Ok '便携 Python 已就绪。'
 exit 0
