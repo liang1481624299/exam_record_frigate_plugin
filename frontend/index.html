@@ -536,7 +536,10 @@
         </div>
         <div class="row">
           <label>导出文件夹</label>
-          <input type="text" id="inp-dir" style="flex:1; max-width:290px">
+          <div class="inline" style="flex:1">
+            <input type="text" id="inp-dir" style="flex:1; min-width:180px; max-width:290px">
+            <button class="btn small" type="button" id="btn-pick-dir" onclick="pickFolder(this,'inp-dir','选择导出文件夹',true)">选择文件夹…</button>
+          </div>
         </div>
         <div class="btns">
           <button class="btn primary" id="btn-save-dir" onclick="saveDir()">保存导出路径</button>
@@ -614,7 +617,8 @@
           <div class="row" style="margin-top:8px">
             <label>手动素材文件夹</label>
             <div class="inline">
-              <input type="text" id="inp-manual" placeholder="存手动录制视频的文件夹" style="width:200px">
+              <input type="text" id="inp-manual" placeholder="存手动录制视频的文件夹" style="width:170px">
+              <button class="btn small" type="button" id="btn-pick-manual" onclick="pickFolder(this,'inp-manual','选择手动素材文件夹',false)">选择文件夹…</button>
               <button class="btn small" id="btn-scan-manual" onclick="scanManual()">扫描</button>
             </div>
           </div>
@@ -890,6 +894,40 @@ async function applySettings() {
   $("btn-apply").disabled = false;
   $("btn-apply").textContent = "应用拍摄设置";
   await refreshOverview();
+}
+
+let PICK_BUSY = false;
+async function pickFolder(btn, inputId, title, autoSave) {
+  if (PICK_BUSY) return;
+  const inp = $(inputId);
+  if (!inp) return;
+  PICK_BUSY = true;
+  const oldText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "选择中…"; }
+  toast("已打开系统文件夹选择窗口，请在弹出的窗口中选择文件夹…", 10000);
+  try {
+    const r = await api("/api/pick-folder", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({title: title || "选择文件夹", initial: (inp.value || "").trim()})
+    });
+    if (r && r.ok && r.path) {
+      inp.value = r.path;
+      inp.dispatchEvent(new Event("change"));
+      if (autoSave) {
+        await saveDir();
+      } else {
+        toast("已选择文件夹：" + r.path, 3500);
+      }
+    } else if (r && r.cancelled) {
+      toast("已取消选择");
+    } else {
+      toast("无法打开文件夹选择窗口：" + ((r && r.error) || "未知错误"), 6500);
+    }
+  } catch (e) {
+    toast("无法打开文件夹选择窗口：" + e, 6500);
+  }
+  PICK_BUSY = false;
+  if (btn) { btn.disabled = false; btn.textContent = oldText; }
 }
 
 async function saveDir() {

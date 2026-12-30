@@ -3186,6 +3186,122 @@ def update_status_view():
 
 
 # ---------------------------------------------------------------- misc
+_pick_folder_lock = threading.Lock()
+
+
+def _existing_dir_hint(path_text):
+    """把不存在或非目录的初始路径退到最近存在的目录，避免系统对话框定位失败。"""
+    try:
+        p = Path(str(path_text or "").strip()).expanduser()
+        if not str(p) or not p.is_absolute():
+            return ""
+        while p != p.parent and not p.exists():
+            p = p.parent
+        if p.exists() and p.is_file():
+            p = p.parent
+        return str(p) if p.exists() and p.is_dir() else ""
+    except Exception:
+        return ""
+
+
+def pick_folder_dialog(title="选择文件夹", initial=""):
+    """在运行控制台的电脑上打开系统原生文件夹选择窗口（调用资源管理器/GTK/macOS 选择器）。
+    阻塞等待用户选择；取消返回 cancelled=True，不改变任何设置。"""
+    if not _pick_folder_lock.acquire(blocking=False):
+        return {"ok": False, "error": "文件夹选择窗口已打开，请先完成或关闭它"}
+    try:
+        title = (str(title or "选择文件夹").strip() or "选择文件夹")[:60]
+        hint = _existing_dir_hint(initial)
+        if IS_WIN:
+            script = ROOT / "pick_folder.ps1"
+            if not script.exists():
+                return {"ok": False, "error": "缺少 bin/pick_folder.ps1"}
+            ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            if not ps.exists():
+                ps = "powershell.exe"
+            tmp_dir = Path(tempfile.mkdtemp(prefix="exam_pick_"))
+            out_file = tmp_dir / "selected.txt"
+            try:
+                cmd = [str(ps), "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
+                       "-File", str(script), "-Title", title, "-Initial", hint or "",
+                       "-OutputPath", str(out_file)]
+                env = os.environ.copy()
+                env["PSModulePath"] = env.get("PSModulePath", "")
+                p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   timeout=900, env=env, creationflags=CREATE_NO_WINDOW)
+                if p.returncode == 2:
+                    return {"ok": False, "cancelled": True}
+                if p.returncode == 0 and out_file.exists():
+                    selected = out_file.read_text(encoding="utf-8-sig").strip()
+                    if selected:
+                        return {"ok": True, "path": selected}
+                err = ((p.stderr or "") + "\n" + (p.stdout or "")).strip()
+                err = re.sub(r"#< CLIXML|<Objs[\s\S]*", "", err).strip()
+                return {"ok": False, "error": (err[-300:] if err else f"文件夹选择窗口异常退出（code {p.returncode}）")}
+            finally:
+                try:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                except Exception:
+                    pass
+        if IS_MAC:
+            osa = (
+                'on run argv\n'
+                '  set promptText to item 1 of argv\n'
+                '  set startPath to item 2 of argv\n'
+                '  try\n'
+                '    if startPath is "" then\n'
+                '      set chosen to choose folder with prompt promptText\n'
+                '    else\n'
+                '      set chosen to choose folder with prompt promptText default location (POSIX file startPath)\n'
+                '    end if\n'
+                '  on error number -128\n'
+                '    error number -128\n'
+                '  end try\n'
+                '  return POSIX path of chosen\n'
+                'end run'
+            )
+            p = subprocess.run(["osascript", "-e", osa, title, hint or str(Path.home())],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+            if p.returncode == 0:
+                selected = (p.stdout or "").strip().rstrip("/") or "/"
+                return {"ok": True, "path": selected}
+            if "-128" in (p.stderr or "") or "User canceled" in (p.stderr or ""):
+                return {"ok": False, "cancelled": True}
+            return {"ok": False, "error": ((p.stderr or p.stdout or "无法打开文件夹选择窗口").strip()[-300:])}
+        # Linux：优先 zenity，其次 kdialog
+        if shutil.which("zenity"):
+            args = ["zenity", "--file-selection", "--directory", "--title", title]
+            args += ["--filename", (hint or str(Path.home())).rstrip("/") + "/"]
+            p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+            if p.returncode == 0:
+                selected = (p.stdout or "").strip()
+                if selected:
+                    return {"ok": True, "path": selected}
+            if p.returncode == 1:
+                return {"ok": False, "cancelled": True}
+            return {"ok": False, "error": ((p.stderr or p.stdout or "文件夹选择窗口打开失败").strip()[-300:])}
+        if shutil.which("kdialog"):
+            args = ["kdialog", "--getexistingdirectory", hint or str(Path.home()), "--title", title]
+            p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+            if p.returncode == 0:
+                selected = (p.stdout or "").strip()
+                if selected:
+                    return {"ok": True, "path": selected}
+            if p.returncode == 1:
+                return {"ok": False, "cancelled": True}
+            return {"ok": False, "error": ((p.stderr or p.stdout or "文件夹选择窗口打开失败").strip()[-300:])}
+        return {"ok": False, "error": "未找到系统文件夹选择对话框（请安装 zenity 或 kdialog，或直接手动输入路径）"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "等待选择文件夹超时，请重新打开"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+    finally:
+        try:
+            _pick_folder_lock.release()
+        except Exception:
+            pass
+
+
 def open_folder(path):
     """跨平台打开文件夹"""
     try:
@@ -3492,6 +3608,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/export":
                 self._json(self._export(body))
+                return
+            if path == "/api/pick-folder":
+                self._json(pick_folder_dialog(body.get("title"), body.get("initial")))
                 return
             if path == "/api/open-folder":
                 s = load_settings()
