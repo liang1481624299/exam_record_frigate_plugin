@@ -132,6 +132,7 @@ CAPTURE_LOG = DATA_DIR / "capture.log"
 MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
 CAPTURE_STATUS_FILE = DATA_DIR / "capture_status.json"
 CAPTURE_PID = DATA_DIR / "capture.pid"
+MF_PID = DATA_DIR / "mfcap.pid"
 MEDIAMTX_PID = DATA_DIR / "mediamtx.pid"
 PORT = int(os.environ.get("EXAM_PORT", "8899"))
 CAMERA = "exam"
@@ -164,6 +165,9 @@ DEFAULT_SETTINGS = {
 }
 
 _lock = threading.RLock()
+_capture_desired = False
+_capture_watchdog_busy = False
+_capture_restart_attempts = 0
 
 
 # ---------------------------------------------------------------- settings
@@ -469,13 +473,15 @@ def capture_encoder_candidates(st):
     return plan
 
 
-def build_capture_args(st, encoder=None, default_format=False, with_audio=None):
-    """按平台生成采集参数（Windows: dshow / Linux: v4l2(+pulse/tcp/alsa) / macOS: avfoundation）。
+def build_capture_args(st, encoder=None, default_format=False, with_audio=None, mf_size=None):
+    """按平台生成采集参数（Windows: dshow 或 Media Foundation 桥 / Linux: v4l2 / macOS: avfoundation）。
 
     default_format=True 时不强制分辨率/帧率/像素格式，交给设备默认值，
     用于外接采集卡/相机不支持所选格式时的兼容回退。
-    Windows 上视频与麦克风拆成两个 dshow 输入，避免复合 USB 摄像头
-    （如 DEMO1）在同一条 dshow 图里连接音视频引脚时报 RenderStream 失败。
+    Windows 上视频与麦克风拆成两个输入，避免复合 USB 摄像头（如 DEMO1）
+    在同一图里连接音视频引脚时报 RenderStream 失败。
+    mf_size=(w,h) 时视频来源为 mfcap.exe 通过 stdin 送来的 NV12 原始帧，
+    麦克风仍由 FFmpeg 单独打开，输出仍推送到 MediaMTX。
     """
     ff = str(FFMPEG)
     w, h = int(st["width"]), int(st["height"])
@@ -489,13 +495,22 @@ def build_capture_args(st, encoder=None, default_format=False, with_audio=None):
         plan = capture_encoder_candidates(st)
         encoder = plan[0] if plan else "libx264"
 
-    args = [ff, "-hide_banner", "-loglevel", "warning", "-nostdin"]
+    args = [ff, "-hide_banner", "-loglevel", "warning"]
+    if not (IS_WIN and mf_size):
+        args += ["-nostdin"]
     use_vaapi = (encoder == "h264_vaapi")
     if use_vaapi:
         args += ["-vaapi_device", "/dev/dri/renderD128"]
     has_audio = bool(audio_dev)
 
-    if IS_WIN:
+    if IS_WIN and mf_size:
+        mw, mh = int(mf_size[0]), int(mf_size[1])
+        args += ["-f", "rawvideo", "-pix_fmt", "nv12",
+                 "-video_size", f"{mw}x{mh}", "-framerate", str(fps), "-i", "pipe:0"]
+        if audio_dev:
+            args += ["-f", "dshow", "-rtbufsize", "64M", "-i", f"audio={audio_dev}"]
+            args += ["-map", "0:v:0", "-map", "1:a:0"]
+    elif IS_WIN:
         args += ["-f", "dshow", "-rtbufsize", "512M"]
         if not default_format:
             if codec in ("mjpeg", "mjpg"):
@@ -635,6 +650,173 @@ def _friendly_capture_error(raw):
     return raw[:220] if raw else "未知错误"
 
 
+def _probe_rtsp_video_ready(timeout=6.0):
+    """确认 MediaMTX 上真的能读到带分辨率的视频流（避免仅“已发布”但 0 帧的假成功）。"""
+    if not _bin_exists(FFPROBE):
+        return True
+    cmd = [str(FFPROBE), "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
+           "-show_entries", "stream=codec_name,width,height", "-of", "json", RTSP_URL]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           creationflags=CREATE_NO_WINDOW)
+        if r.returncode != 0:
+            return False
+        data = json.loads((r.stdout or b"{}").decode("utf-8", "replace") or "{}")
+        for s in data.get("streams") or []:
+            if int(s.get("width") or 0) > 0 and int(s.get("height") or 0) > 0:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+MF_HELPER_SRC = ROOT / "mfcap.cs"
+MF_HELPER_EXE = TOOLS / "mfcap.exe"
+
+
+def ensure_mf_helper():
+    """Windows：按需用系统 csc + WinMetadata 动态编译 Media Foundation 采集桥 mfcap.exe。"""
+    if not IS_WIN:
+        return None
+    src = MF_HELPER_SRC
+    exe = MF_HELPER_EXE
+    try:
+        if exe.exists() and src.exists() and exe.stat().st_size > 1000 \
+                and exe.stat().st_mtime >= src.stat().st_mtime:
+            return str(exe)
+        if not src.exists():
+            return None
+        win = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        csc = win / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not csc.exists():
+            csc = win / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe"
+        winmd_dir = win / "System32" / "WinMetadata"
+        if not csc.exists() or not winmd_dir.exists():
+            return None
+        fw = csc.parent
+        refs = ["/r:" + str(fw / "System.Runtime.dll"),
+                "/r:" + str(fw / "System.Runtime.InteropServices.WindowsRuntime.dll")]
+        refs += ["/r:" + str(p) for p in sorted(winmd_dir.glob("*.winmd"))]
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        tmp = TOOLS / "mfcap.build.exe"
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        cmd = [str(csc), "/nologo", "/optimize+", "/target:exe",
+               "/out:" + str(tmp)] + refs + [str(src)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=90, cwd=str(ROOT),
+                           creationflags=CREATE_NO_WINDOW)
+        if r.returncode != 0 or not tmp.exists():
+            try:
+                (DATA_DIR / "mfcap_build.log").write_text(
+                    (r.stdout or "") + "\n" + (r.stderr or ""), encoding="utf-8")
+            except Exception:
+                pass
+            return None
+        os.replace(str(tmp), str(exe))
+        return str(exe)
+    except Exception:
+        return None
+
+
+def _mfcap_probe(helper, device, width, height):
+    try:
+        r = subprocess.run([helper, "--probe", "--device", str(device),
+                            "--width", str(width), "--height", str(height)],
+                           capture_output=True, timeout=25,
+                           creationflags=CREATE_NO_WINDOW)
+        out = (r.stdout or b"").decode("utf-8", "replace")
+        m = re.search(r"MFSIZE\s+(\d+)\s+(\d+)", out)
+        if r.returncode == 0 and m:
+            return int(m.group(1)), int(m.group(2)), ""
+        err = (r.stderr or b"").decode("utf-8", "replace").strip()
+        return None, None, (err or out.strip() or ("rc=%d" % r.returncode))[-240:]
+    except Exception as e:  # noqa: BLE001
+        return None, None, str(e)[:200]
+
+
+def start_capture_mf(st, plan, want_audio, bad_encoders=None):
+    """Windows 兼容采集：Media Foundation(mfcap.exe) -> NV12 pipe -> FFmpeg -> MediaMTX。"""
+    helper = ensure_mf_helper()
+    if not helper:
+        return False, "Media Foundation 兼容采集不可用（mfcap 编译失败）"
+    mw, mh, perr = _mfcap_probe(helper, st.get("video_device"), int(st["width"]), int(st["height"]))
+    if not mw:
+        return False, "Media Foundation 打开摄像头失败：" + str(perr)
+    profiles = [True, False] if want_audio else [False]
+    bad = set(bad_encoders or ())
+    last = ""
+    enc_keys = ("nvenc", "nvcuda", "qsv", "mfx", "amf", "d3d11", "cuda",
+                "unknown encoder", "error while opening encoder")
+    for use_audio in profiles:
+        for idx, enc in enumerate(plan):
+            if enc in bad:
+                continue
+            stop_capture(disable_watchdog=False)
+            time.sleep(0.5)
+            args = build_capture_args(st, encoder=enc, with_audio=use_audio, mf_size=(mw, mh))
+            log_pos = _mediamtx_log_pos()
+            mf_err = open(CAPTURE_LOG, "wb")
+            try:
+                mf = subprocess.Popen(
+                    [helper, "--device", str(st.get("video_device")),
+                     "--width", str(mw), "--height", str(mh)],
+                    stdout=subprocess.PIPE, stderr=mf_err, cwd=str(ROOT),
+                    creationflags=CREATE_NO_WINDOW)
+                MF_PID.write_text(str(mf.pid))
+            except Exception as e:  # noqa: BLE001
+                mf_err.close()
+                return False, "mfcap 启动失败：" + str(e)[:160]
+            mf_err.close()
+            ff_err = open(CAPTURE_LOG, "ab")
+            try:
+                p = subprocess.Popen(args, stdin=mf.stdout, stdout=subprocess.DEVNULL,
+                                     stderr=ff_err, cwd=str(ROOT),
+                                     creationflags=CREATE_NO_WINDOW)
+            except Exception as e:  # noqa: BLE001
+                ff_err.close()
+                stop_capture(disable_watchdog=False)
+                return False, "ffmpeg 启动失败：" + str(e)[:160]
+            ff_err.close()
+            try:
+                mf.stdout.close()
+            except Exception:
+                pass
+            CAPTURE_PID.write_text(str(p.pid))
+            published = _wait_capture_publishing(p, log_pos, timeout=12.0)
+            if published and p.poll() is None and _probe_rtsp_video_ready(timeout=8.0):
+                if str(st.get("last_encoder") or "") != enc:
+                    st["last_encoder"] = enc
+                    try:
+                        save_settings(st)
+                    except Exception:
+                        pass
+                warning = ""
+                if want_audio and not use_audio:
+                    warning = "麦克风不可用，已自动改为仅采集画面；请更换麦克风或在设备设置关闭录音"
+                msg = (f"采集已启动 (pid {p.pid}，编码 {enc}，"
+                       f"Media Foundation 兼容采集 {mw}x{mh})" + ("（" + warning + "）" if warning else ""))
+                _save_capture_status(ok=True, warning=warning, encoder=enc,
+                                     source="mf", size=[mw, mh])
+                global _capture_desired, _capture_restart_attempts
+                _capture_desired = True
+                _capture_restart_attempts = 0
+                return True, msg
+            tail = read_log_tail(CAPTURE_LOG, 8)
+            low = (tail or "").lower()
+            last = f"{enc}: {tail}"
+            stop_capture(disable_watchdog=False)
+            if "mfcap" in low:
+                return False, "Media Foundation 采集失败：" + _friendly_capture_error(tail)
+            if any(k in low for k in enc_keys):
+                bad.add(enc)
+                continue
+            break
+    return False, "采集进程启动后未能输出视频帧：" + last
+
+
 def start_capture(st=None):
     with _lock:
         st = st or load_settings()
@@ -661,6 +843,14 @@ def start_capture(st=None):
             return False, msg
 
         want_audio = bool(st.get("audio_enabled") and st.get("audio_device"))
+        mf_err = ""
+        if IS_WIN:
+            # Windows 优先走 Media Foundation 采集桥：比 DirectShow 稳（DEMO1 等复合 USB 摄像头
+            # 在 dshow 下经常 RenderStream / BindToObject 失败），采集结果仍由 FFmpeg 推给 MediaMTX。
+            mf_ok, mf_msg = start_capture_mf(st, plan, want_audio)
+            if mf_ok:
+                return True, mf_msg
+            mf_err = mf_msg
         # 依次尝试的采集组合：保持用户设置优先，失败后自动降级以保住画面链路。
         # Windows 上尤其需要「去掉麦克风」和「设备默认格式」两档回退：
         # DEMO1 这类复合 USB 摄像头在指定 1080p MJPEG 或同时打开自带麦克风时，
@@ -698,7 +888,7 @@ def start_capture(st=None):
                 if enc in bad_encoders:
                     continue
                 tried_any = True
-                stop_capture()
+                stop_capture(disable_watchdog=False)
                 time.sleep(0.6)
                 log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
                 args = build_capture_args(st, encoder=enc, default_format=fmt_round,
@@ -711,8 +901,13 @@ def start_capture(st=None):
                 published = _wait_capture_publishing(p, log_pos, timeout=10.0)
                 if published and p.poll() is None:
                     if not tcp_open(RTSP_PORT):
-                        stop_capture()
+                        stop_capture(disable_watchdog=False)
                         last_err = f"{enc}: RTSP 转发端口 {RTSP_PORT} 未监听（mediamtx 中间层中断）"
+                        device_failed = True
+                        break
+                    if not _probe_rtsp_video_ready(timeout=6.0):
+                        stop_capture(disable_watchdog=False)
+                        last_err = f"{enc}: 已推送到 MediaMTX 但读不到视频帧（摄像头未真正出画面）"
                         device_failed = True
                         break
                     if str(st.get("last_encoder") or "") != enc:
@@ -733,9 +928,12 @@ def start_capture(st=None):
                     fallback = ("（" + "；".join(notes) + "）") if notes else ""
                     msg = f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
                     _save_capture_status(ok=True, warning=warning, encoder=enc)
+                    global _capture_desired, _capture_restart_attempts
+                    _capture_desired = True
+                    _capture_restart_attempts = 0
                     return True, msg
                 if p.poll() is None:
-                    stop_capture()
+                    stop_capture(disable_watchdog=False)
                     tail = _read_from(MEDIAMTX_LOG, log_pos)[-300:].strip()
                     last_err = f"{enc}: FFmpeg 已启动但未向 MediaMTX 发布 RTSP 流" + (f"（{tail}）" if tail else "")
                     device_failed = True
@@ -763,14 +961,60 @@ def start_capture(st=None):
                     break
             if not tried_any:
                 break
+        if mf_err:
+            last_err = (mf_err + "；DirectShow: " + last_err) if last_err else mf_err
         raw_err = "采集进程启动后立即退出：" + last_err
         msg = _friendly_capture_error(raw_err)
         _save_capture_status(ok=False, error=msg, detail=raw_err[-1200:])
         return False, msg
 
 
-def stop_capture():
+def stop_capture(disable_watchdog=True):
+    global _capture_desired
+    if disable_watchdog:
+        _capture_desired = False
     kill_pid_file(CAPTURE_PID)
+    kill_pid_file(MF_PID)
+
+
+def capture_watchdog():
+    """监视采集进程：考试/使用中意外退出时自动重启，避免一次 I/O error 后一直掉线。"""
+    global _capture_watchdog_busy, _capture_restart_attempts
+    while True:
+        try:
+            if _capture_desired and not _capture_watchdog_busy:
+                pid = None
+                try:
+                    if CAPTURE_PID.exists():
+                        pid = int(CAPTURE_PID.read_text().strip())
+                except Exception:
+                    pass
+                alive = bool(pid and pid_alive(pid))
+                rtsp_ok = tcp_open(RTSP_PORT)
+                if not alive or not rtsp_ok:
+                    _capture_watchdog_busy = True
+                    ok = False
+                    try:
+                        tail = read_log_tail(CAPTURE_LOG, 5)
+                        reason = _friendly_capture_error(tail) if tail else "采集进程意外退出"
+                        _save_capture_status(ok=False, error="采集意外中断，正在自动恢复：" + reason)
+                        time.sleep(0.5)
+                        ok, msg = start_capture()
+                        if ok:
+                            _capture_restart_attempts = 0
+                        else:
+                            _capture_restart_attempts += 1
+                            _save_capture_status(
+                                ok=False,
+                                error="采集中断，自动恢复失败（第 %d 次），将继续重试：%s"
+                                      % (_capture_restart_attempts, msg))
+                    finally:
+                        _capture_watchdog_busy = False
+                    if not ok:
+                        time.sleep(min(2 + _capture_restart_attempts * 2, 10))
+        except Exception:
+            pass
+        time.sleep(2.5)
 
 
 def read_log_tail(path, lines=8):
@@ -907,17 +1151,39 @@ def _run_ff(args, timeout=25):
 # ---- Windows: DirectShow ----
 def list_dshow_devices():
     out = _run_ff(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"], timeout=20)
-    videos, audios = [], []
+    entries = []
+    cur = None
     for line in out.splitlines():
-        m = re.search(r'"(.+)" \((video|audio)\)', line)
+        m = re.search(r'"(.+)" \((video|audio|none)\)', line)
         if m:
-            name, kind = m.group(1), m.group(2)
-            if kind == "video":
-                if name not in videos:
-                    videos.append(name)
-            else:
-                if name not in audios:
-                    audios.append(name)
+            cur = {"name": m.group(1), "kind": m.group(2), "alt": ""}
+            entries.append(cur)
+            continue
+        if cur is not None:
+            am = re.search(r'Alternative name "([^"]+)"', line)
+            if am:
+                cur["alt"] = am.group(1).lower()
+    # 摄像头被占用/驱动暂时无法绑定时，FFmpeg 会把设备标成 (none)；
+    # 用 Alternative name 的 DirectShow 类别 GUID 兜底判断音视频，避免刷新枚举后设备消失。
+    video_guids = (
+        "65e8773d-8f56-11d0-a3b9-00a0c9223196",
+        "860bb310-5d01-11d0-bd3b-00a0c911ce86",
+    )
+    audio_guid = "33d9a762-90c8-11d0-bd43-00a0c911ce86"
+    videos, audios = [], []
+    for ent in entries:
+        name, kind, alt = ent["name"], ent["kind"], ent["alt"]
+        if kind == "none":
+            if audio_guid in alt:
+                kind = "audio"
+            elif any(g in alt for g in video_guids):
+                kind = "video"
+        if kind == "video":
+            if name not in videos:
+                videos.append(name)
+        elif kind == "audio":
+            if name not in audios:
+                audios.append(name)
     return videos, audios
 
 
@@ -1177,13 +1443,26 @@ def enumerate_cameras(force=False):
         if IS_WIN:
             vids, auds = list_dshow_devices()
             old_map = {c["name"]: c.get("formats") or [] for c in (old or {}).get("video", [])}
+            active_video = ""
+            try:
+                if CAPTURE_PID.exists() and pid_alive(int(CAPTURE_PID.read_text().strip())):
+                    active_video = str(load_settings().get("video_device") or "")
+            except Exception:
+                pass
             cams = []
             for v in vids:
-                fmts = list_video_formats(v)
-                if not fmts and old_map.get(v):
-                    # 摄像头正被采集占用时 list_options 可能拿不到格式，沿用上次结果
-                    fmts = old_map[v]
+                if active_video and v == active_video:
+                    # 采集正在占用该摄像头时绝不再次打开探测格式，否则会把正在使用的采集流打断
+                    fmts = old_map.get(v) or []
+                else:
+                    fmts = list_video_formats(v)
+                    if not fmts and old_map.get(v):
+                        # 摄像头正被采集占用时 list_options 可能拿不到格式，沿用上次结果
+                        fmts = old_map[v]
                 cams.append({"id": v, "name": v, "label": v, "formats": fmts})
+            if active_video and all(c["id"] != active_video for c in cams):
+                cams.append({"id": active_video, "name": active_video, "label": active_video,
+                             "formats": old_map.get(active_video) or []})
             diag = _generic_diag(
                 "ok" if cams else "no_device",
                 "" if cams else "未发现摄像头，请检查 USB 连接、摄像头隐私权限，或是否被其他程序占用。")
@@ -4520,6 +4799,7 @@ def main():
         pass
     threading.Thread(target=export_watcher, daemon=True).start()
     threading.Thread(target=enum_watcher, daemon=True).start()
+    threading.Thread(target=capture_watchdog, daemon=True).start()
     threading.Thread(target=sleep_guard_thread, daemon=True).start()
     threading.Thread(target=disk_guard_thread, daemon=True).start()
     try:
