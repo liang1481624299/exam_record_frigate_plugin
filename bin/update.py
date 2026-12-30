@@ -3,9 +3,10 @@
 """exam_record_frigate_plugin 自动更新与环境补齐（Windows / Linux / macOS 通用，仅标准库）
 
 用法：
-    python bin/update.py --on-start      启动前执行：拉取项目最新代码(GitHub→Gitee) + 确保 Docker 可用 + 补齐 Frigate 镜像
+    python bin/update.py --on-start      启动前执行：关联/拉取最新代码 + 确保容器运行时 + 补齐 Frigate 镜像与工具
     python bin/update.py --image-refresh 后台检查并更新 Frigate 镜像（不阻塞控制台启动）
     python bin/update.py --check         仅检查版本和状态，不执行拉取
+
 配置：
     data/update.json（可选）:
     {
@@ -20,6 +21,7 @@
 """
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -35,6 +37,27 @@ CONFIG_FILE = DATA / "update.json"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import progress          # noqa: E402
+import docker_runtime    # noqa: E402
+import tools_bootstrap   # noqa: E402
+
+try:
+    import ui            # noqa: E402
+except Exception:        # noqa: BLE001
+    class ui:  # 极端情况下 ui.py 缺失也不影响更新
+        @staticmethod
+        def ok(m): print("  [完成] " + m)
+        @staticmethod
+        def warn(m): print("  [警告] " + m)
+        @staticmethod
+        def error(m): print("  [错误] " + m)
+        @staticmethod
+        def info(m): print("      " + m)
+        @staticmethod
+        def keyval(k, v): print(f"      {k}: {v}")
 
 DEFAULT_CONFIG = {
     "github_url": "https://github.com/liang1481624299/exam_record_frigate_plugin.git",
@@ -52,31 +75,12 @@ IMAGE_CANDIDATES = [
     "blakeblackshear/frigate:stable",
 ]
 
-
-def ensure_docker_path():
-    extra = []
-    if IS_MAC:
-        extra = [
-            os.path.expanduser("~/.kiri/bin"),
-            "/Applications/Docker.app/Contents/Resources/bin",
-            "/usr/local/bin",
-            "/opt/homebrew/bin",
-        ]
-    elif IS_WIN:
-        extra = [
-            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources", "bin"),
-            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Docker", "Docker", "resources", "bin"),
-            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Docker", "Docker", "resources", "bin"),
-        ]
-    if extra:
-        cur = os.environ.get("PATH", "")
-        parts = cur.split(os.pathsep) if cur else []
-        add = [p for p in extra if p and os.path.isdir(p) and p not in parts]
-        if add:
-            os.environ["PATH"] = os.pathsep.join(add + parts)
-
-
-ensure_docker_path()
+# GitHub 直连失败时依次尝试的加速前缀（拼接完整仓库 URL）
+GITHUB_PROXIES = [
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+]
 
 
 def ensure_git_path():
@@ -123,7 +127,7 @@ def run(cmd, timeout=30, env=None, cwd=None):
             stdout = ""
             stderr = "命令超时"
         return R()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         class R:
             returncode = 127
             stdout = ""
@@ -188,9 +192,136 @@ def git_info():
     st = run([g, "status", "--porcelain"], timeout=10, cwd=PROJECT_ROOT)
     if c.returncode == 127:
         return {"ok": False, "commit": "", "branch": "", "dirty": False,
-                "message": "未找到 Git（项目便携版目录：bin/tools/git；Windows 可运行 bin/ensure_git.ps1）"}
+                "message": "未找到 Git（Windows 可运行 bin/ensure_git.ps1，macOS 请安装 Xcode 命令行工具）"}
+    # 只把“已跟踪文件”的改动视为 dirty；未跟踪文件（??，如新增模块/用户自备文件）不阻断更新
+    tracked_dirty = any(
+        ln.strip() and not ln.startswith("??")
+        for ln in (st.stdout or "").splitlines()
+    )
     return {"ok": c.returncode == 0, "commit": (c.stdout or "").strip(),
-            "branch": (b.stdout or "").strip(), "dirty": bool((st.stdout or "").strip())}
+            "branch": (b.stdout or "").strip(), "dirty": tracked_dirty}
+
+
+def _git_env():
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=4"
+    env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+    env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "30")
+    return env
+
+
+def _backup_code_files(log):
+    """首次关联仓库前，完整备份代码与启动脚本（排除 tools/data/录像等大目录），防止 zip 内手改被覆盖。"""
+    try:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_dir = DATA / "backup" / ("pre-git-init-" + stamp)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        ignore = shutil.ignore_patterns(
+            "tools", "data", "recordings", "exports", ".git", "__pycache__",
+            "*.mp4", "*.mkv", "*.mov", "*.zip", "*.part", "*.db", "*.log")
+        shutil.copytree(PROJECT_ROOT, backup_dir, ignore=ignore, dirs_exist_ok=True)
+        log(f"  现有代码与启动脚本已备份到 {backup_dir.relative_to(PROJECT_ROOT)}")
+    except Exception as e:  # noqa: BLE001
+        log("  代码备份失败（继续）：" + str(e)[:120])
+
+
+def ensure_git_repo(cfg, log):
+    """压缩包解压（无 .git）时：git init + 关联远程 + 拉取 main 并对齐，使后续可自动更新。"""
+    if (PROJECT_ROOT / ".git").exists():
+        return True
+    g = git_exe()
+    env = _git_env()
+    source_url = (cfg.get("github_url") or "").strip()
+    if not source_url:
+        log("  未配置仓库地址，无法关联源码。")
+        return False
+
+    looks_like_source = (PROJECT_ROOT / "bin" / "launcher.py").exists()
+    if not looks_like_source:
+        log("  首次运行：正在克隆源码仓库…")
+        rc = progress.run_live([g, "clone", "--depth", "1", "--progress", source_url,
+                                str(PROJECT_ROOT)], env=env, timeout=900)
+        return rc == 0
+
+    log("  当前目录是压缩包解压版（无 .git），正在关联源码仓库以支持自动更新…")
+    _backup_code_files(log)
+    # 初始化仓库（旧版 git 不支持 init -b main，失败后用 symbolic-ref 兜底）
+    rc = run([g, "init", "-b", "main"], timeout=20, cwd=PROJECT_ROOT, env=env).returncode
+    if rc != 0:
+        run([g, "init"], timeout=20, cwd=PROJECT_ROOT, env=env)
+        run([g, "symbolic-ref", "HEAD", "refs/heads/main"], timeout=10, cwd=PROJECT_ROOT)
+    run([g, "remote", "remove", "origin"], timeout=10, cwd=PROJECT_ROOT)
+    run([g, "remote", "add", "origin", source_url], timeout=10, cwd=PROJECT_ROOT)
+
+    candidates = [("GitHub", source_url)]
+    for px in GITHUB_PROXIES:
+        candidates.append(("GitHub 加速", px + source_url))
+    if cfg.get("gitee_url"):
+        candidates.append(("Gitee", cfg["gitee_url"]))
+
+    fetched = False
+    for name, url in candidates:
+        log(f"  正在从 {name} 获取源码（main 分支）…")
+        # 临时把 origin 指向当前源，使 fetch 更新 refs/remotes/origin/main；成功后恢复官方地址
+        run([g, "remote", "set-url", "origin", url], timeout=10, cwd=PROJECT_ROOT, env=env)
+        rc = progress.run_live([g, "fetch", "--depth", "1", "--progress", "origin", "main"],
+                               env=env, cwd=PROJECT_ROOT, timeout=600)
+        if rc == 0:
+            fetched = True
+            break
+        log(f"  {name} 获取失败，尝试下一个源…")
+    run([g, "remote", "set-url", "origin", source_url], timeout=10,
+        cwd=PROJECT_ROOT, env=env)
+    if not fetched:
+        log("  所有源码源均不可达，本次以当前压缩包版本继续运行（不影响启动）。")
+        return False
+
+    # zip 内源码在 git 看来都是未跟踪文件，checkout 会因覆盖未跟踪文件失败；
+    # reset --hard 强制对齐 FETCH_HEAD 并建立 main 分支，同时保留被忽略的 tools/data/录像目录。
+    rc = run([g, "reset", "--hard", "FETCH_HEAD"], timeout=60,
+             cwd=PROJECT_ROOT, env=env).returncode
+    if rc != 0:
+        run([g, "checkout", "-f", "-B", "main", "FETCH_HEAD"], timeout=60,
+            cwd=PROJECT_ROOT, env=env)
+    run([g, "branch", "--set-upstream-to=origin/main", "main"], timeout=10,
+        cwd=PROJECT_ROOT, env=env)
+    log("  源码仓库关联完成，后续启动可自动更新。")
+    return True
+
+
+def _is_crlf_noise(g):
+    """已跟踪文件有改动，但忽略 CR 差异后没有实质内容变化（Windows autocrlf / 行尾归一化造成的假脏）。"""
+    st = run([g, "status", "--porcelain"], timeout=10, cwd=PROJECT_ROOT)
+    tracked = [ln for ln in (st.stdout or "").splitlines()
+               if ln.strip() and not ln.startswith("??")]
+    if not tracked:
+        return False
+    # 与 HEAD 比较可同时覆盖已暂存与未暂存改动；忽略 CR 后若为空，说明只是行尾差异
+    d = run([g, "diff", "HEAD", "--ignore-cr-at-eol", "--name-only"],
+            timeout=10, cwd=PROJECT_ROOT)
+    return not (d.stdout or "").strip()
+
+
+def _fetch_sources(cfg, g, env, log):
+    """依次从 GitHub / 加速代理 / Gitee fetch main，返回 (ok, source_name, error)。"""
+    candidates = []
+    if cfg.get("github_url"):
+        candidates.append(("GitHub", cfg["github_url"]))
+        for px in GITHUB_PROXIES:
+            candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0],
+                              px + cfg["github_url"]))
+    if cfg.get("gitee_url"):
+        candidates.append(("Gitee", cfg["gitee_url"]))
+    errs = []
+    for name, url in candidates:
+        log(f"[更新] 尝试从 {name} 获取最新代码…")
+        rc = progress.run_live([g, "fetch", "--progress", url, "main"],
+                               env=env, cwd=PROJECT_ROOT, timeout=300)
+        if rc == 0:
+            return True, name, ""
+        errs.append(f"{name}: fetch 失败")
+    return False, "", "；".join(errs)
 
 
 def git_update(cfg, log):
@@ -198,117 +329,132 @@ def git_update(cfg, log):
     if not cfg.get("auto_update_git", True):
         info["message"] = "已关闭自动更新代码"
         return info
+
     gi = git_info()
-    info["before"] = info["after"] = gi.get("commit", "")
     if not gi.get("ok"):
-        info["message"] = gi.get("message") or "不是 git 仓库，跳过"
-        return info
-    if gi.get("dirty"):
-        info["message"] = "本地有未提交修改，已跳过代码更新"
-        return info
-    old_full = ""
-    g = git_exe()
-    try:
-        old_full = run([g, "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
-    except Exception:
-        pass
-    urls = []
-    if cfg.get("github_url"):
-        urls.append(("GitHub", cfg["github_url"]))
-    if cfg.get("gitee_url"):
-        urls.append(("Gitee", cfg["gitee_url"]))
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=4"
-    errs = []
-    for name, url in urls:
-        if not network_reachable(url):
-            errs.append(f"{name}: 网络不可达")
-            log(f"[更新] {name} 网络不可达，跳过")
-            continue
-        log(f"[更新] 尝试从 {name} 获取最新代码: {url}")
-        r = run([g, "fetch", "--quiet", url, "main"], timeout=6, env=env, cwd=PROJECT_ROOT)
-        if r.returncode != 0:
-            msg = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["拉取失败"]
-            errs.append(f"{name}: {msg[0][:160]}")
-            log(f"[更新] {name} 拉取超时/失败，尝试下一个源")
-            continue
-        new = run([g, "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
-        new_commit = (new.stdout or "").strip()
-        if new_commit and new_commit != old_full:
-            m = run([g, "merge", "--ff-only", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
-            if m.returncode != 0:
-                errs.append(f"{name}: 无法快进合并：{(m.stderr or m.stdout or '').strip()[:160]}")
-                log(f"[更新] {name} 无法快进合并")
-                continue
-            after = git_info().get("commit", new_commit[:7])
-            info.update({"ok": True, "updated": True, "source": name, "after": after,
-                         "message": f"已从 {name} 更新 {gi.get('commit')} → {after}"})
-            log(f"[更新] {info['message']}")
+        # 压缩包解压版：先尝试首次关联，再重新检查
+        if ensure_git_repo(cfg, log):
+            gi = git_info()
+        else:
+            info["message"] = gi.get("message") or "不是 git 仓库，跳过代码更新"
             return info
-        info.update({"ok": True, "updated": False, "source": name, "after": gi.get("commit"),
-                     "message": f"当前已是最新版本（{gi.get('commit')}）"})
-        log(f"[更新] {info['message']}")
+
+    g = git_exe()
+    env = _git_env()
+    info["before"] = info["after"] = gi.get("commit", "")
+
+    # 1) 换行符噪声：直接还原，避免 Windows 检出的 CRLF 挡住更新
+    if gi.get("dirty") and _is_crlf_noise(g):
+        log("[更新] 检测到 CRLF/LF 换行符差异，自动规范化…")
+        run([g, "checkout", "--", "."], timeout=20, cwd=PROJECT_ROOT, env=env)
+        gi = git_info()
+
+    # 2) 真实本地修改：备份 patch + stash，更新后尝试恢复；冲突则以远程为准并保留备份
+    stashed = False
+    if gi.get("dirty"):
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_dir = DATA / "backup"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        patch_file = backup_dir / f"local-changes-{ts}.patch"
+        diff = run([g, "diff", "HEAD"], timeout=20, cwd=PROJECT_ROOT)
+        if (diff.stdout or "").strip():
+            try:
+                patch_file.write_text(diff.stdout, encoding="utf-8")
+            except Exception:
+                pass
+        log(f"[更新] 检测到本地修改，已备份 patch 到 {patch_file.relative_to(PROJECT_ROOT)}，暂存后更新…")
+        st = run([g, "stash", "push", "-m", f"auto-update-backup-{ts}"],
+                 timeout=30, cwd=PROJECT_ROOT, env=env)
+        stashed = st.returncode == 0
+        gi = git_info()
+
+    old_full = run([g, "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
+    ok, source, err = _fetch_sources(cfg, g, env, log)
+    if not ok:
+        # 更新失败：若 stash 过，尽量恢复本地改动
+        if stashed:
+            run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
+        info["message"] = err or "所有更新源均不可达，保留当前版本"
+        log("[更新] " + info["message"])
         return info
-    info["message"] = "；".join(errs) if errs else "没有配置可用的更新源"
-    log(f"[更新] {info['message']}")
+
+    new = run([g, "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
+    new_commit = (new.stdout or "").strip()
+    if not new_commit or new_commit == old_full:
+        if stashed:
+            pop = run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
+            if pop.returncode != 0:
+                run([g, "reset", "--hard", "HEAD"], timeout=20, cwd=PROJECT_ROOT)
+                log("[更新] 本地修改恢复时冲突，已保留在 stash 与 backup patch 中。")
+        info.update({"ok": True, "updated": False, "source": source,
+                     "after": gi.get("commit"),
+                     "message": f"当前已是最新版本（{gi.get('commit')}）"})
+        log("[更新] " + info["message"])
+        return info
+
+    # 3) 快进合并；失败且本地无独有提交时，备份已在 stash/patch，直接对齐远程
+    m = run([g, "merge", "--ff-only", "FETCH_HEAD"], timeout=60,
+            cwd=PROJECT_ROOT, env=env)
+    if m.returncode != 0:
+        ahead = run([g, "rev-list", "--count", "FETCH_HEAD..HEAD"],
+                    timeout=10, cwd=PROJECT_ROOT).stdout.strip()
+        if ahead == "0":
+            log("[更新] 无法快进合并，按远程版本对齐（本地改动已备份）…")
+            run([g, "reset", "--hard", "FETCH_HEAD"], timeout=60,
+                cwd=PROJECT_ROOT, env=env)
+        else:
+            if stashed:
+                run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
+            info["message"] = "本地存在独有提交，为避免覆盖已跳过自动更新，请手动处理 git 合并"
+            log("[更新] " + info["message"])
+            return info
+
+    # 4) 恢复更新前暂存的本地修改；冲突时以远程为准，stash 与 patch 保留
+    if stashed:
+        pop = run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
+        if pop.returncode != 0:
+            run([g, "reset", "--hard", "HEAD"], timeout=20, cwd=PROJECT_ROOT)
+            log("[更新] 本地修改与新版冲突，已使用远程版本；原改动保留在 git stash 与 bin/data/backup/。")
+
+    after = git_info().get("commit", new_commit[:7])
+    info.update({"ok": True, "updated": True, "source": source, "after": after,
+                 "message": f"已从 {source} 更新 {gi.get('commit')} → {after}"})
+    log("[更新] " + info["message"])
     return info
 
 
+# ---------------------------------------------------------------- Docker
+
 def docker_ready():
-    r = run(["docker", "info"], timeout=20)
-    return r.returncode == 0, (r.stderr or r.stdout or "").strip()
+    info = docker_runtime.find_runtime()
+    if info:
+        docker_runtime.apply_runtime(info)
+        return True, docker_runtime.describe(info)
+    return False, "未连接到容器运行时"
 
 
 def ensure_docker(cfg, log):
     out = {"ok": False, "started": False, "message": ""}
-    ok, msg = docker_ready()
-    if ok:
-        out.update({"ok": True, "message": "Docker 服务可用"})
-        return out
     if not cfg.get("auto_start_docker", True):
-        out["message"] = "Docker 未运行，且已关闭自动启动"
-        return out
-    log("[更新] Docker 未运行，尝试自动启动...")
-    try:
-        if IS_WIN:
-            candidates = [
-                Path(r"C:\Program Files\Docker\Docker\Docker Desktop.exe"),
-                Path(r"C:\Program Files\Docker\Docker\resources\bin\Docker Desktop.exe"),
-            ]
-            exe = next((p for p in candidates if p.exists()), None)
-            if exe:
-                subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                out["started"] = True
-            else:
-                out["message"] = "未找到 Docker Desktop，请手动安装/启动 Docker"
-                return out
-        elif IS_MAC:
-            # Docker Desktop 或 Kiri 均可
-            run(["open", "-a", "Docker"], timeout=15)
-            out["started"] = True
-        else:
-            run(["systemctl", "start", "docker"], timeout=25)
-            out["started"] = True
-    except Exception as e:
-        out["message"] = f"尝试启动 Docker 失败: {e}"
-        return out
-    deadline = time.time() + (100 if IS_WIN else 60)
-    while time.time() < deadline:
-        time.sleep(3)
         ok, msg = docker_ready()
         if ok:
-            out.update({"ok": True, "message": "Docker 已自动启动"})
-            log("[更新] Docker 已就绪")
-            return out
-    out["message"] = "等待 Docker 服务起动超时，请检查 Docker Desktop/服务"
-    log("[更新] " + out["message"])
+            out.update({"ok": True, "message": msg})
+        else:
+            out["message"] = "容器运行时未运行，且已关闭自动启动"
+        return out
+    info = docker_runtime.ensure_runtime(log=log, timeout=240, auto_install=True)
+    if info:
+        out.update({"ok": True, "started": True, "message": docker_runtime.describe(info)})
+        log("[更新] 容器运行时已就绪：" + out["message"])
+    else:
+        out["message"] = "无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima），请先启动后重试"
+        log("[更新] " + out["message"])
     return out
 
 
 def local_images():
-    r = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=20)
-    return [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+    rc, out, _ = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=20)
+    return [x.strip() for x in (out or "").splitlines() if x.strip()]
 
 
 def pick_local_image(cfg):
@@ -337,19 +483,30 @@ def network_reachable(url):
         return False
 
 
-def pull_image(log, timeout=240):
+def _docker_pull(image, platform, log):
+    cmd = ["docker", "pull", "--platform", platform, image]
+    return progress.run_live(cmd, timeout=1200)
+
+
+def pull_image(log, timeout=1200):
+    """按候选源拉取；优先宿主原生架构，arm64 失败时回退 amd64（Rosetta 模拟）。"""
+    runtime = docker_runtime.find_runtime()
+    native = docker_runtime.native_platform(runtime)
     errs = []
     for c in IMAGE_CANDIDATES:
         if not network_reachable(c):
             errs.append(f"{c.split('/')[0]} 网络不可达")
             continue
-        log(f"[更新] 正在拉取 Frigate 镜像: {c}")
-        r = run(["docker", "pull", c], timeout=timeout)
-        if r.returncode == 0:
-            log(f"[更新] 镜像拉取成功: {c}")
+        log(f"[更新] 正在拉取 Frigate 镜像：{c}（{native}）")
+        if _docker_pull(c, native, log) == 0:
+            log(f"[更新] 镜像拉取成功：{c}")
             return c, errs
-        tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["拉取失败"]
-        errs.append(f"{c}: {tail[0][:140]}")
+        if native == "linux/arm64":
+            log("[更新] 原生 arm64 拉取失败，尝试 amd64 镜像（Kiri/Docker 可经 Rosetta 模拟运行）…")
+            if _docker_pull(c, "linux/amd64", log) == 0:
+                log(f"[更新] 已通过 amd64 兼容模式拉取：{c}")
+                return c, errs
+        errs.append(f"{c}: 拉取失败（见上方输出）")
     return None, errs
 
 
@@ -360,7 +517,6 @@ def ensure_image(cfg, log, force=False):
         out.update({"ok": True, "selected": local, "message": "使用本机已有镜像"})
         return out
     if local and force:
-        # 后台刷新：按间隔检查远端
         st = load_status()
         last = float(st.get("last_image_pull") or 0)
         interval = float(cfg.get("image_pull_interval_hours") or 24) * 3600
@@ -370,7 +526,7 @@ def ensure_image(cfg, log, force=False):
     if not cfg.get("auto_pull_image", True) and local:
         out.update({"ok": True, "selected": local, "message": "已关闭自动更新镜像"})
         return out
-    pulled, errs = pull_image(log, timeout=240 if not local else 180)
+    pulled, errs = pull_image(log, timeout=1200 if not local else 600)
     if pulled:
         out.update({"ok": True, "selected": pulled, "pulled": True,
                     "message": "已拉取最新 Frigate 镜像"})
@@ -386,7 +542,7 @@ def ensure_image(cfg, log, force=False):
 
 
 def ensure_dirs():
-    for p in (DATA, ROOT / "exports", ROOT / "recordings", DATA / "config"):
+    for p in (DATA, ROOT / "exports", ROOT / "recordings", DATA / "config", DATA / "backup"):
         try:
             p.mkdir(parents=True, exist_ok=True)
         except Exception:
@@ -394,13 +550,10 @@ def ensure_dirs():
 
 
 def check_tools():
-    tools = []
-    for name in ("ffmpeg", "ffprobe", "mediamtx"):
-        exe = name + (".exe" if IS_WIN else "")
-        p = ROOT / "tools" / exe
-        ok = p.exists()
-        tools.append({"name": name, "ok": ok, "path": str(p) if ok else "未找到（放入 bin/tools/）"})
-    return tools
+    try:
+        return tools_bootstrap.check_all()
+    except Exception:
+        return []
 
 
 def run_on_start(log, manual=False):
@@ -413,27 +566,38 @@ def run_on_start(log, manual=False):
         status["git"] = {"ok": False, "message": status["skipped"]}
         status["docker"] = {"ok": False, "message": "已跳过"}
         status["image"] = {"ok": False, "message": "已跳过"}
+        status["tools"] = check_tools()
         write_status(status)
         log("[更新] " + status["skipped"])
         return status
+
     gi = git_update(cfg, log)
     status["git"] = gi
     status["steps"].append(gi.get("message", ""))
     if gi.get("updated"):
         status["restart_required"] = True
         status["errors"].append("代码已更新，请重启控制台使新后端生效")
+
     dk = ensure_docker(cfg, log)
     status["docker"] = dk
     status["steps"].append(dk.get("message", ""))
     if not dk.get("ok"):
-        status["errors"].append(dk.get("message", "Docker 不可用"))
+        status["errors"].append(dk.get("message", "容器运行时不可用"))
     else:
         img = ensure_image(cfg, log, force=False)
         status["image"] = img
         status["steps"].append(img.get("message", ""))
         if not img.get("ok"):
             status["errors"].append(img.get("message", "Frigate 镜像不可用"))
-    status["tools"] = check_tools()
+
+    # 工具版本检查与缺失补齐（不阻塞主流程）
+    try:
+        tools = tools_bootstrap.ensure_all(log=log)
+        status["tools"] = tools
+    except Exception as e:  # noqa: BLE001
+        status["tools"] = check_tools()
+        log("[更新] 工具检查异常：" + str(e)[:120])
+
     write_status(status)
     return status
 
@@ -445,9 +609,10 @@ def run_image_refresh(log):
         return
     if not cfg.get("auto_pull_image", True):
         return
-    ok, _ = docker_ready()
-    if not ok:
+    info = docker_runtime.find_runtime()
+    if not info:
         return
+    docker_runtime.apply_runtime(info)
     img = ensure_image(cfg, log, force=True)
     st = load_status()
     st["image"] = img
@@ -478,6 +643,8 @@ def main(argv):
         st["config"] = {k: cfg.get(k) for k in ("github_url", "gitee_url", "auto_update_git",
                                                "auto_pull_image", "image_pull_interval_hours")}
         st["git_current"] = git_info()
+        st["docker"] = (lambda i: {"ok": bool(i), "message": docker_runtime.describe(i)})(
+            docker_runtime.find_runtime())
         st["tools"] = check_tools()
         st["available"] = True
         write_status(st)

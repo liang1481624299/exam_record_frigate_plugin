@@ -16,6 +16,7 @@
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -30,6 +31,8 @@ _BIN_DIR = str(Path(__file__).resolve().parent)
 if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
 import ui
+import progress
+import docker_runtime
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
@@ -213,14 +216,14 @@ def compose_cmd():
 def compose_up(comp, env):
     """启动 Compose；若旧容器占用固定名 frigate，清理旧容器后重试（宿主机数据不受影响）。"""
     cmd = comp + ["up", "-d"]
-    r = run(cmd, timeout=240, env=env)
+    r = run(cmd, timeout=300, env=env)
     if r.returncode == 0:
         return r
     msg = ((r.stderr or "") + "\n" + (r.stdout or "")).lower()
     if "already in use" in msg or "conflict" in msg:
         ui.info("检测到旧 frigate 容器占用名称，清理旧容器后重建（不影响宿主机录制与配置数据）")
         run(["docker", "rm", "-f", "frigate"], timeout=60)
-        r = run(cmd, timeout=240, env=env)
+        r = run(cmd, timeout=300, env=env)
     return r
 
 
@@ -248,16 +251,49 @@ def server_python():
 
 
 def pull_missing_image():
-    """本机没有 Frigate 镜像时，按国内源优先自动拉取。"""
+    """本机没有 Frigate 镜像时，按国内源优先自动拉取（实时进度，arm64 失败回退 amd64）。"""
+    runtime = docker_runtime.find_runtime()
+    native = docker_runtime.native_platform(runtime)
     for c in IMAGE_CANDIDATES:
-        ui.info("本机缺少镜像，正在拉取：" + c)
-        r = run(["docker", "pull", c], timeout=600)
-        if r.returncode == 0:
+        ui.info("本机缺少镜像，正在拉取：" + c + f"（{native}）")
+        if progress.run_live(["docker", "pull", "--platform", native, c], timeout=1200) == 0:
             ui.ok("镜像拉取完成：" + c)
             return c
-        tail = ((r.stderr or r.stdout or "").strip().splitlines() or ["拉取失败"])[-1]
-        ui.warn("镜像拉取失败：" + tail[:160])
+        if native == "linux/arm64":
+            ui.warn("原生 arm64 拉取失败，尝试 amd64 镜像（Kiri/Docker 可经 Rosetta 模拟运行）…")
+            if progress.run_live(["docker", "pull", "--platform", "linux/amd64", c], timeout=1200) == 0:
+                ui.ok("镜像拉取完成（amd64 兼容模式）：" + c)
+                return c
+        ui.warn("该源拉取失败，尝试下一个镜像源…")
     return None
+
+
+def ensure_runtime_config():
+    """全新 clone 时运行时配置不进 git，从 .example 模板补齐 Frigate / mediamtx 配置。"""
+    cfg_dir = DATA / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for example, target in (("config.yaml.example", "config.yaml"),
+                            ("mediamtx.yml.example", "mediamtx.yml")):
+        dst = cfg_dir / target
+        src = cfg_dir / example
+        if not dst.exists() and src.exists():
+            shutil.copy2(src, dst)
+            ui.info("已从模板生成 " + target)
+
+
+def fix_shell_line_endings():
+    """macOS/Linux 上根目录 .sh/.command 若被 Windows 转成 CRLF，启动后自愈为 LF（下次运行生效）。"""
+    if IS_WIN:
+        return
+    try:
+        for p in PROJECT_ROOT.glob("*"):
+            if p.is_file() and p.suffix in (".sh", ".command"):
+                data = p.read_bytes()
+                if b"\r\n" in data:
+                    p.write_bytes(data.replace(b"\r\n", b"\n"))
+                    ui.warn(f"已将 {p.name} 换行符转为 LF（修复 macOS/Linux 的 ^M 报错）")
+    except Exception:
+        pass
 
 
 def start_server():
@@ -292,15 +328,26 @@ def _clean_update_line(line):
 
 
 def run_auto_update():
-    """启动前自动更新项目（GitHub→Gitee）、确保 Docker 可用并补齐镜像。"""
+    """启动前自动更新项目（GitHub→加速源/Gitee）、确保容器运行时可用并补齐镜像与工具。
+
+    子进程直接继承终端输出，git 克隆/拉取、docker pull、下载工具都能看到实时进度条。
+    """
     upd = ROOT / "update.py"
     if not upd.exists():
         return
     ui.step(1, 4, "检查代码更新与运行环境")
-    r = run([sys.executable, str(upd), "--on-start"], timeout=480)
-    if r.returncode == 124:
-        ui.warn("启动前检查超时（Docker 启动或镜像拉取较慢），继续执行后续启动步骤")
+    rc = 0
+    try:
+        rc = subprocess.run([sys.executable, str(upd), "--on-start"],
+                            cwd=str(ROOT), timeout=1800).returncode
+    except subprocess.TimeoutExpired:
+        rc = 124
+    except Exception as e:  # noqa: BLE001
+        ui.warn("自动更新检查异常，继续启动：" + str(e)[:160])
         return
+    if rc == 124:
+        ui.warn("启动前检查超时（代码拉取或镜像下载较慢），继续执行后续启动步骤")
+
     st_path = DATA / "update_status.json"
     st = {}
     try:
@@ -308,27 +355,28 @@ def run_auto_update():
             st = json.loads(st_path.read_text(encoding="utf-8"))
     except Exception:
         st = {}
-    if st:
-        git = st.get("git") or {}
-        dk = st.get("docker") or {}
-        im = st.get("image") or {}
-        if st.get("skipped"):
-            ui.keyval("代码更新", st["skipped"])
-        elif git:
-            ui.keyval("代码更新", git.get("message") or ("完成" if git.get("ok") else "未更新"))
-        if dk:
-            ui.keyval("Docker", dk.get("message") or ("可用" if dk.get("ok") else "不可用"))
-        if im:
-            ui.keyval("Frigate 镜像", im.get("message") or ("可用" if im.get("ok") else "不可用"))
-        if st.get("restart_required"):
-            ui.warn("代码已更新，本次启动后生效；如页面未刷新，请稍后重新打开控制台")
-        for msg in st.get("errors") or []:
-            if msg and msg not in (git.get("message"), dk.get("message"), im.get("message")):
-                ui.warn(msg)
+    if not st:
         return
-    lines = [x for x in (_clean_update_line(x) for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()) if x]
-    for line in lines[-4:]:
-        ui.info(line)
+    git = st.get("git") or {}
+    dk = st.get("docker") or {}
+    im = st.get("image") or {}
+    if st.get("skipped"):
+        ui.keyval("代码更新", st["skipped"])
+    elif git:
+        ui.keyval("代码更新", git.get("message") or ("完成" if git.get("ok") else "未更新"))
+    if dk:
+        ui.keyval("容器运行时", dk.get("message") or ("可用" if dk.get("ok") else "不可用"))
+    if im:
+        ui.keyval("Frigate 镜像", im.get("message") or ("可用" if im.get("ok") else "不可用"))
+    tools = st.get("tools") or []
+    missing_tools = [t.get("name") for t in tools if not t.get("ok")]
+    if missing_tools:
+        ui.keyval("待补齐工具", "、".join(missing_tools) + "（采集/视频功能可能受影响）")
+    if st.get("restart_required"):
+        ui.warn("代码已更新，本次启动后生效；如页面未刷新，请关闭窗口重新双击启动脚本")
+    for msg in st.get("errors") or []:
+        if msg and msg not in (git.get("message"), dk.get("message"), im.get("message")):
+            ui.warn(msg)
 
 
 def spawn_image_refresh():
@@ -425,14 +473,18 @@ def cmd_start(args):
     else:
         ui.step(1, 4, "跳过代码更新检查（EXAM_SKIP_UPDATE=1）")
 
-    ui.step(2, 4, "检查 Docker 与启动 Frigate 容器")
-    r = run(["docker", "info"], timeout=25)
-    if r.returncode != 0:
-        ui.error("无法连接 Docker 服务")
-        ui.info("请先启动 Docker Desktop（Windows）或 docker 服务（Linux）后重试")
-        if (r.stderr or "").strip():
-            ui.info(r.stderr.strip().splitlines()[-1][:200])
+    ui.step(2, 4, "检查容器运行时并启动 Frigate 容器")
+    runtime = docker_runtime.ensure_runtime(log=ui.info, timeout=240, auto_install=True)
+    if not runtime:
+        ui.error("无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima）")
+        if IS_MAC:
+            ui.info("可安装轻量 Kiri：brew install --cask libracoder/kiri/kiri，或启动 Docker Desktop 后重试")
+        elif IS_WIN:
+            ui.info("请启动 Docker Desktop（首次使用需等待 WSL2 与 Docker 初始化）后重试")
+        else:
+            ui.info("请启动 docker 服务：sudo systemctl start docker，并确认当前用户在 docker 组")
         return 1
+    ui.ok("容器运行时就绪：" + docker_runtime.describe(runtime))
     comp = compose_cmd()
     if not comp:
         ui.error("未找到 docker compose（或 docker-compose）")
@@ -446,8 +498,15 @@ def cmd_start(args):
         return 1
     ui.keyval("使用镜像", img)
 
+    ensure_runtime_config()
     env = os.environ.copy()
     env["FRIGATE_IMAGE"] = img
+    # 让 compose 容器平台与本地镜像架构一致：Apple Silicon 原生 arm64，amd64 镜像走 Rosetta
+    img_arch = docker_runtime.image_local_arch(img)
+    if not img_arch:
+        img_arch = "arm64" if docker_runtime.native_platform(runtime).endswith("arm64") else "amd64"
+    env["DOCKER_DEFAULT_PLATFORM"] = "linux/" + img_arch
+    ui.keyval("容器平台", env["DOCKER_DEFAULT_PLATFORM"])
     fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
     r = compose_up(comp, env)
     if r.returncode != 0:
@@ -560,6 +619,7 @@ def main(argv):
     cmd = (argv[1] if len(argv) > 1 else "start").lower()
     args = argv[2:]
     os.chdir(str(ROOT))
+    fix_shell_line_endings()
     if cmd in ("start", "up"):
         return cmd_start(args)
     if cmd in ("stop", "down"):

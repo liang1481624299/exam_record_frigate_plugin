@@ -1,11 +1,31 @@
 ﻿# Portable Git bootstrap for Windows (MinGit, no system install, no admin).
 # Tries the official GitHub release first, then falls back to domestic mirrors.
+# 支持 -Force 强制重新下载（供 tools_bootstrap.py 版本更新调用）。
+param([switch]$Force)
 $ErrorActionPreference = 'Stop'
 $Target = Join-Path $PSScriptRoot 'tools\git'
 function Test-MinGit([string]$Root) {
     return (Test-Path -LiteralPath (Join-Path $Root 'cmd\git.exe'))
 }
-if (Test-MinGit $Target) { exit 0 }
+if ((Test-MinGit $Target) -and -not $Force) { exit 0 }
+
+function Invoke-Download {
+    param([string]$Url, [string]$OutFile, [int]$TimeoutSec = 600)
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & curl.exe -L --fail --retry 2 --connect-timeout 10 --progress-bar -o $OutFile $Url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) { return $true }
+        Write-Host '[env] curl download failed, falling back to PowerShell...'
+    }
+    try {
+        $ProgressPreference = 'Continue'
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
+        return (Test-Path -LiteralPath $OutFile)
+    } catch {
+        Write-Host ('[env] download failed: ' + $_.Exception.Message)
+        return $false
+    }
+}
 
 $Version = '2.56.1.2'
 $Sources = @(
@@ -19,7 +39,6 @@ $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_git_' + [guid]::NewGui
 New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
 $Zip = Join-Path $Tmp 'mingit.zip'
 $Ok = $false
-$ProgressPreference = 'SilentlyContinue'
 foreach ($Source in $Sources) {
     $Url = $Source.Url
     $Name = $Source.Name
@@ -34,7 +53,7 @@ foreach ($Source in $Sources) {
         if (-not $Reachable) { continue }
         Write-Host ("[env] Downloading portable Git (MinGit) from {0}..." -f $Name)
         if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue }
-        Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing -TimeoutSec 300
+        if (-not (Invoke-Download -Url $Url -OutFile $Zip -TimeoutSec 300)) { continue }
         if (Test-Path -LiteralPath $Zip) {
             $Len = (Get-Item -LiteralPath $Zip).Length
             $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()

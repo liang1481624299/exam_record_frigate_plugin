@@ -15,6 +15,25 @@ function Log([string]$Msg) {
     try { Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8 } catch {}
 }
 
+function Invoke-Download {
+    param([string]$Url, [string]$OutFile, [int]$TimeoutSec = 900)
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        # curl 原生进度条直接输出到控制台；不重定向 stderr，避免 PS5.1 把进度记录当成错误
+        & curl.exe -L --fail --retry 2 --connect-timeout 10 --progress-bar -o $OutFile $Url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) { return $true }
+        Log 'curl 下载失败，回退 PowerShell 下载...'
+    }
+    try {
+        $ProgressPreference = 'Continue'
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
+        return (Test-Path -LiteralPath $OutFile)
+    } catch {
+        Log ('下载失败: ' + $_.Exception.Message)
+        return $false
+    }
+}
+
 function Test-Admin {
     try {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -125,8 +144,7 @@ function Install-DockerDesktop {
     $file = Join-Path $env:TEMP 'DockerDesktopInstaller.exe'
     Log '下载 Docker Desktop 官方安装包（约 600MB，首次安装较慢）...'
     try {
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing -TimeoutSec 900
+        if (-not (Invoke-Download -Url $url -OutFile $file -TimeoutSec 900)) { throw 'download failed' }
         $mb = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB)
         Log ("下载完成（${mb} MB），开始静默安装...")
         $p = Start-Process -FilePath $file -ArgumentList @('install', '--quiet', '--accept-license') -Wait -PassThru
