@@ -160,14 +160,33 @@ def wait_port(port, timeout=20, host="127.0.0.1"):
     return False
 
 
+COMPOSE_PROJECT = "bin"
+
+
 def compose_cmd():
     r = run(["docker", "compose", "version"], timeout=15)
     if r.returncode == 0:
-        return ["docker", "compose"]
-    r = run(["docker-compose", "version"], timeout=15)
+        base = ["docker", "compose"]
+    else:
+        r = run(["docker-compose", "version"], timeout=15)
+        if r.returncode != 0:
+            return None
+        base = ["docker-compose"]
+    return base + ["-p", COMPOSE_PROJECT, "-f", str(ROOT / "docker-compose.yml")]
+
+
+def compose_up(comp, env):
+    """启动 Compose；若旧容器占用固定名 frigate，清理旧容器后重试（宿主机数据不受影响）。"""
+    cmd = comp + ["up", "-d"]
+    r = run(cmd, timeout=240, env=env)
     if r.returncode == 0:
-        return ["docker-compose"]
-    return None
+        return r
+    msg = ((r.stderr or "") + "\n" + (r.stdout or "")).lower()
+    if "already in use" in msg or "conflict" in msg:
+        print("      检测到旧 frigate 容器占用名称，清理旧容器后重建（录制与配置数据在宿主机目录，不受影响）...", flush=True)
+        run(["docker", "rm", "-f", "frigate"], timeout=60)
+        r = run(cmd, timeout=240, env=env)
+    return r
 
 
 def pick_image():
@@ -272,7 +291,7 @@ def cmd_start(args):
     env = os.environ.copy()
     env["FRIGATE_IMAGE"] = img
     print(f"[1/3] 启动 Frigate 容器（镜像: {img}）...")
-    r = run(comp + ["up", "-d"], timeout=240, env=env)
+    r = compose_up(comp, env)
     if r.returncode != 0:
         print("[错误] docker compose up 失败：")
         print((r.stderr or r.stdout or "").strip()[-600:])
@@ -344,6 +363,10 @@ def cmd_stop(args):
         comp = compose_cmd()
         if comp:
             run(comp + ["down"], timeout=180)
+            # 兼容旧版本或旧项目名遗留的 frigate 容器
+            r = run(["docker", "ps", "-q", "-f", "name=^/frigate$"], timeout=15)
+            if (r.stdout or "").strip():
+                run(["docker", "rm", "-f", "frigate"], timeout=60)
             print("已停止 Frigate 容器")
     return 0
 
