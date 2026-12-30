@@ -34,6 +34,21 @@ if not exist "%ROOT%\bin\tools\git\cmd\git.exe" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\ensure_git.ps1"
   if errorlevel 1 echo [提示] 便携 Git 未就绪，自动更新将尝试使用系统 Git 或跳过。
 )
+
+set "NEED_FFMPEG="
+if not exist "%ROOT%\bin\tools\ffmpeg.exe" set "NEED_FFMPEG=1"
+if not exist "%ROOT%\bin\tools\ffprobe.exe" set "NEED_FFMPEG=1"
+if defined NEED_FFMPEG (
+  echo [准备] 正在补齐便携 FFmpeg...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\ensure_ffmpeg.ps1"
+  if errorlevel 1 echo [提示] 便携 FFmpeg 未就绪，视频处理功能可能不可用。
+)
+
+if not exist "%ROOT%\bin\tools\mediamtx.exe" (
+  echo [准备] 正在补齐便携 MediaMTX...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\bin\ensure_mediamtx.ps1"
+  if errorlevel 1 echo [提示] 便携 MediaMTX 未就绪，摄像头采集链路可能不可用。
+)
 if exist "%ROOT%\bin\tools\git\cmd\git.exe" (
   set "PATH=%ROOT%\bin\tools\git\cmd;%ROOT%\bin\tools\git\mingw64\bin;%PATH%"
   if exist "%ROOT%\bin\tools\git\mingw64\libexec\git-core" set "GIT_EXEC_PATH=%ROOT%\bin\tools\git\mingw64\libexec\git-core"

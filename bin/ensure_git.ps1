@@ -1,5 +1,5 @@
 # Portable Git bootstrap for Windows (MinGit, no system install, no admin).
-# Downloads the official MinGit zip into bin\tools\git on first run.
+# Tries the official GitHub release first, then falls back to domestic mirrors.
 $ErrorActionPreference = 'Stop'
 $Target = Join-Path $PSScriptRoot 'tools\git'
 function Test-MinGit([string]$Root) {
@@ -8,11 +8,11 @@ function Test-MinGit([string]$Root) {
 if (Test-MinGit $Target) { exit 0 }
 
 $Version = '2.56.1.2'
-$Urls = @(
-    "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
-    "https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
-    "https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip",
-    "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip"
+$Sources = @(
+    @{ Name = 'official GitHub'; Url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-$Version-64-bit.zip" },
+    @{ Name = 'domestic mirror TUNA'; Url = "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
+    @{ Name = 'domestic mirror NJU'; Url = "https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" },
+    @{ Name = 'domestic mirror BFSU'; Url = "https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/MinGit-$Version-64-bit.zip" }
 )
 $ExpectedSha256 = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_git_' + [guid]::NewGuid().ToString('N'))
@@ -20,9 +20,20 @@ New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
 $Zip = Join-Path $Tmp 'mingit.zip'
 $Ok = $false
 $ProgressPreference = 'SilentlyContinue'
-foreach ($Url in $Urls) {
+foreach ($Source in $Sources) {
+    $Url = $Source.Url
+    $Name = $Source.Name
     try {
-        Write-Host '[env] Downloading portable Git (MinGit)...'
+        $Reachable = $false
+        try {
+            Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 8 | Out-Null
+            $Reachable = $true
+        } catch {
+            Write-Host ("[env] {0} unreachable, trying next source..." -f $Name)
+        }
+        if (-not $Reachable) { continue }
+        Write-Host ("[env] Downloading portable Git (MinGit) from {0}..." -f $Name)
+        if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue }
         Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing -TimeoutSec 300
         if (Test-Path -LiteralPath $Zip) {
             $Len = (Get-Item -LiteralPath $Zip).Length
@@ -32,7 +43,7 @@ foreach ($Url in $Urls) {
             Write-Host '[env] Checksum mismatch, trying next mirror...'
         }
     } catch {
-        Write-Host ("[env] Download failed: " + $Url)
+        Write-Host ("[env] Download failed from {0}, trying next source..." -f $Name)
     }
 }
 if (-not $Ok) {
