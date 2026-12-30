@@ -331,15 +331,21 @@ def _order_sources(candidates, log):
     if len(candidates) <= 1:
         return candidates
     probed = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
-        futs = {pool.submit(_probe_git_latency, url): (name, url) for name, url in candidates}
-        for fut in concurrent.futures.as_completed(futs):
-            name, url = futs[fut]
-            try:
-                dt = fut.result()
-            except Exception:
-                dt = None
-            probed.append((dt, name, url))
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(candidates)))
+    futs = {pool.submit(_probe_git_latency, url): (name, url) for name, url in candidates}
+    done, pending = concurrent.futures.wait(futs, timeout=4.0)
+    for fut in done:
+        name, url = futs[fut]
+        try:
+            dt = fut.result()
+        except Exception:
+            dt = None
+        probed.append((dt, name, url))
+    for fut in pending:
+        fut.cancel()
+        name, url = futs[fut]
+        probed.append((None, name, url))
+    pool.shutdown(wait=False, cancel_futures=True)
     probed.sort(key=lambda x: (x[0] is None, x[0] if x[0] is not None else 0))
     parts = []
     for dt, name, _ in probed:
