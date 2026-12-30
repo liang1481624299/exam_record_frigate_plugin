@@ -343,6 +343,26 @@ def git_update(cfg, log):
     env = _git_env()
     info["before"] = info["after"] = gi.get("commit", "")
 
+    old_full = run([g, "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
+    ok, source, err = _fetch_sources(cfg, g, env, log)
+    if not ok:
+        # fetch 只读远程、不修改工作区，无需恢复本地改动
+        info["message"] = err or "所有更新源均不可达，保留当前版本"
+        log("[更新] " + info["message"])
+        return info
+
+    new = run([g, "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
+    new_commit = (new.stdout or "").strip()
+    if not new_commit or new_commit == old_full:
+        # 远程没有新提交：完全不触碰工作区，避免对本地未提交改动做无谓的备份/stash
+        info.update({"ok": True, "updated": False, "source": source,
+                     "after": gi.get("commit"),
+                     "message": f"当前已是最新版本（{gi.get('commit')}）"})
+        log("[更新] " + info["message"])
+        return info
+
+    # —— 远程确有新版本、需要合并；此时才处理会阻挡更新的本地改动 ——
+
     # 1) 换行符噪声：直接还原，避免 Windows 检出的 CRLF 挡住更新
     if gi.get("dirty") and _is_crlf_noise(g):
         log("[更新] 检测到 CRLF/LF 换行符差异，自动规范化…")
@@ -367,30 +387,6 @@ def git_update(cfg, log):
                  timeout=30, cwd=PROJECT_ROOT, env=env)
         stashed = st.returncode == 0
         gi = git_info()
-
-    old_full = run([g, "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
-    ok, source, err = _fetch_sources(cfg, g, env, log)
-    if not ok:
-        # 更新失败：若 stash 过，尽量恢复本地改动
-        if stashed:
-            run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
-        info["message"] = err or "所有更新源均不可达，保留当前版本"
-        log("[更新] " + info["message"])
-        return info
-
-    new = run([g, "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
-    new_commit = (new.stdout or "").strip()
-    if not new_commit or new_commit == old_full:
-        if stashed:
-            pop = run([g, "stash", "pop"], timeout=30, cwd=PROJECT_ROOT, env=env)
-            if pop.returncode != 0:
-                run([g, "reset", "--hard", "HEAD"], timeout=20, cwd=PROJECT_ROOT)
-                log("[更新] 本地修改恢复时冲突，已保留在 stash 与 backup patch 中。")
-        info.update({"ok": True, "updated": False, "source": source,
-                     "after": gi.get("commit"),
-                     "message": f"当前已是最新版本（{gi.get('commit')}）"})
-        log("[更新] " + info["message"])
-        return info
 
     # 3) 快进合并；失败且本地无独有提交时，备份已在 stash/patch，直接对齐远程
     m = run([g, "merge", "--ff-only", "FETCH_HEAD"], timeout=60,
@@ -453,8 +449,8 @@ def ensure_docker(cfg, log):
 
 
 def local_images():
-    rc, out, _ = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=20)
-    return [x.strip() for x in (out or "").splitlines() if x.strip()]
+    r = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], timeout=20)
+    return [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
 
 
 def pick_local_image(cfg):
