@@ -608,6 +608,14 @@ def network_reachable(url):
 
 
 def _docker_pull(image, platform, log):
+    # 优先用 Range 分片并发下载 + docker load：国内源单连接 docker pull 往往只有
+    # 0.4MB/s，2GB 镜像会超过 20 分钟超时；加速失败再回退原生 docker pull。
+    try:
+        import image_bootstrap
+        if image_bootstrap.pull_image_accelerated(image, platform, log=log):
+            return 0
+    except Exception as e:  # noqa: BLE001
+        log("[警告] 镜像并行加速下载失败，回退原生 docker pull：" + str(e)[:160])
     cmd = ["docker", "pull", "--platform", platform, image]
     return progress.run_live(cmd, timeout=1200)
 
