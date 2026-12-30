@@ -1771,7 +1771,7 @@
               </a>
             </div>
           </div>
-          <div class="field-note" id="roster-status">未载入考序表（不载入时导出文件会落到「待定_xx」）</div>
+          <div class="field-note" id="roster-status">未载入考序表（不载入时导出文件按 candidate_no1、candidate_no2… 自动编号）</div>
 
           <div class="form-row">
             <label for="inp-manual">手动素材目录</label>
@@ -2848,7 +2848,7 @@ async function loadRoster() {
     const n = (d.students || []).length;
     $("roster-status").textContent = n
       ? `已载入考序表：${n} 位考生（${d.source_name || "CSV"}）`
-      : "未载入考序表（不载入时导出文件会落到「待定_xx」）";
+      : "未载入考序表（不载入时导出文件按 candidate_no1、candidate_no2… 自动编号）";
   } catch (e) {}
 }
 

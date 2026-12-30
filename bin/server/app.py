@@ -1868,7 +1868,7 @@ def build_item_filename(item, meta=None):
                  f.get("name") or "未知", t]
         base = "_".join(sanitize_name(p) or "-" for p in parts)
     else:
-        base = f"待定_{int(item.get('index', 1)):02d}_{date}_{t}"
+        base = f"candidate_no{int(item.get('index', 1))}"
     return sanitize_name(base) + ext
 
 
