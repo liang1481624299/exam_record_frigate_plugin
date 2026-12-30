@@ -79,6 +79,7 @@ IMAGE_CANDIDATES = [
 
 # 源码/文件下载优先走国内可用的 GitHub 加速前缀，直连只作为兜底
 GITHUB_PROXIES = [
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
     "https://ghproxy.net/",
     "https://ghfast.top/",
@@ -410,6 +411,16 @@ def git_update(cfg, log):
         info.update({"ok": True, "updated": False, "source": source,
                      "after": gi.get("commit"),
                      "message": f"当前已是最新版本（{gi.get('commit')}）"})
+        log("[更新] " + info["message"])
+        return info
+
+    # 远程提交是本地 HEAD 的祖先（本地领先/分叉）：不算有新版本，不 stash、不动工作区
+    anc = run([g, "merge-base", "--is-ancestor", new_commit, "HEAD"],
+              timeout=10, cwd=PROJECT_ROOT)
+    if anc.returncode == 0:
+        info.update({"ok": True, "updated": False, "source": source,
+                     "after": gi.get("commit"),
+                     "message": f"本地分支领先于远端（{gi.get('commit')}），跳过自动更新"})
         log("[更新] " + info["message"])
         return info
 
