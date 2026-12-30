@@ -111,6 +111,7 @@ EXPORTS_DIR = ROOT / "exports"
 APP_DIR = ROOT / "frontend"
 DATA_DIR = ROOT / "data"
 ACCOUNT_FILE = DATA_DIR / "account.json"
+SERVER_BOOT_TS = int(time.time())   # 本次启动时间：启动前遗留的 Frigate 导出不再算本次已保存录像
 
 # 预留开关：后续接入服务端下发操作员账号、考场信息与人员名单；默认不启用
 ACCOUNT_FEATURE_ENABLED = False
@@ -1278,9 +1279,16 @@ def start_exam(body=None):
             except Exception:
                 pass
             return {"ok": False, "error": "等待摄像头画面超时，请检查摄像头连接后重试"}
+        # Frigate 会恢复上次运行态；若上一次考试暂停/停止过录像，必须重新强制打开录像
+        try:
+            set_frigate_recordings(True)
+        except Exception as e:
+            save_session(dict(_IDLE_SESSION))
+            return {"ok": False, "error": "开启 Frigate 录像失败：" + str(e)[:200]}
         sess["phase"] = "recording"
         sess["start_at"] = int(time.time())
         save_session(sess)
+        _invalidate_rec_state()
         return {"ok": True, "session": sess}
 
 
@@ -1332,6 +1340,10 @@ def resume_interrupted_exam():
             return {"ok": False, "error": "恢复 Frigate 配置失败：" + msg}
         if not _wait_camera_ready(90):
             return {"ok": False, "error": "恢复后等待摄像头画面超时，请检查设备连接"}
+        try:
+            set_frigate_recordings(True)
+        except Exception as e:
+            return {"ok": False, "error": "恢复后开启 Frigate 录像失败：" + str(e)[:200]}
         now = int(time.time())
         s.update({"needs_recovery": False, "interrupted_at": s.get("interrupted_at"),
                   "resumed_at": now, "resume_count": int(s.get("resume_count") or 0) + 1,
@@ -1734,6 +1746,8 @@ def export_watcher():
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 for it in items:
                     eid = it.get("id")
+                    if int(it.get("date") or 0) < SERVER_BOOT_TS:
+                        continue  # 上次启动留下的 Frigate 导出，不重新复制进本次全新导出目录
                     if str(it.get("name") or "").startswith(("tmpbatch_", "tmpmanual_")):
                         continue  # 批量/手动导出由各自 worker 自己命名复制
                     if it.get("in_progress"):
@@ -2692,9 +2706,10 @@ def overview():
             if c3 == 200:
                 try:
                     items = json.loads(eb or "[]")
-                    info["frigate"]["exports_active"] = [e for e in items if e.get("in_progress")]
+                    current_items = [e for e in items if int(e.get("date") or 0) >= SERVER_BOOT_TS]
+                    info["frigate"]["exports_active"] = [e for e in current_items if e.get("in_progress")]
                     info["export_jobs"] = [{"id": e.get("id"), "name": e.get("name"),
-                                            "in_progress": e.get("in_progress")} for e in items[-10:]]
+                                            "in_progress": e.get("in_progress")} for e in current_items[-10:]]
                 except Exception:
                     info["frigate"]["exports_active"] = []
                     info["export_jobs"] = []
@@ -4133,6 +4148,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global SERVER_BOOT_TS
+    SERVER_BOOT_TS = int(time.time())
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "server.pid").write_text(str(os.getpid()))
     try:
