@@ -1,7 +1,9 @@
 @echo off
+chcp 65001 >nul
 rem =====================================================================
-rem  正在运行的脚本先复制到临时目录再执行，避免 git 自动更新覆盖当前批处理
-rem  （仓库里的本文件仍会被安全更新，下次启动自动生效）
+rem  Copy this running script to TEMP first so git auto-update cannot
+rem  overwrite the batch file currently executing. The repo copy is still
+rem  updated and takes effect on the next launch.
 rem =====================================================================
 if "%EXAM_LAUNCHER_COPY%"=="1" goto :run
 set "EXAM_LAUNCHER_COPY=1"
@@ -12,7 +14,6 @@ start "" /b cmd /c ""%EXAM_TMP%" %*"
 exit /b 0
 
 :run
-chcp 65001 >nul
 title 考试录像控制台 - 启动
 set "ROOT=%EXAM_LAUNCHER_ROOT%"
 if "%ROOT%"=="" set "ROOT=%~dp0"

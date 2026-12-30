@@ -1,5 +1,6 @@
 @echo off
-rem 自复制到临时目录执行：自动更新覆盖仓库里的 .cmd 时不会影响正在运行的停止脚本
+chcp 65001 >nul
+rem Copy this running script to TEMP first so auto-update cannot overwrite it.
 if "%EXAM_LAUNCHER_COPY%"=="1" goto :run
 set "EXAM_LAUNCHER_COPY=1"
 set "EXAM_LAUNCHER_ROOT=%~dp0"
@@ -9,7 +10,6 @@ start "" /b cmd /c ""%EXAM_TMP%" %*"
 exit /b 0
 
 :run
-chcp 65001 >nul
 title 考试录像控制台 - 停止
 set "ROOT=%EXAM_LAUNCHER_ROOT%"
 if "%ROOT%"=="" set "ROOT=%~dp0"
