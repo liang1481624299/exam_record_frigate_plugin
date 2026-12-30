@@ -352,7 +352,7 @@ def install_mediamtx(force=False, log=print):
     tmp = TOOLS_DIR / (".dl_" + fname)
     try:
         progress.download_first(
-            urls, tmp, label="MediaMTX", timeout=300, head_timeout=6,
+            urls, tmp, label="MediaMTX", timeout=180, head_timeout=6,
             min_size=1_000_000, progress=True)
         extract_dir = TOOLS_DIR / ".extract_mediamtx"
         shutil.rmtree(extract_dir, ignore_errors=True)

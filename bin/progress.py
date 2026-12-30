@@ -9,10 +9,12 @@
 """
 import concurrent.futures
 import hashlib
+import math
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -159,13 +161,120 @@ def _http_open(url, timeout=30, head=False, headers=None):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def download(url, dest, label="下载", timeout=30, expected_sha256=None, progress=True):
-    """流式下载到 dest（先写 dest.part，完成后原子替换）。成功返回 dest。"""
+PARALLEL_MIN_SIZE = 8 * 1024 * 1024  # 8 MB 以上的文件才启用分片并发下载
+
+
+def _range_probe(url, timeout=30):
+    """探测服务器是否支持 Range 分片，返回文件总大小（字节）；不支持则返回 0。"""
+    try:
+        with _http_open(url, timeout=timeout, headers={"Range": "bytes=0-0"}) as resp:
+            if getattr(resp, "status", 200) != 206:
+                return 0
+            cr = resp.headers.get("Content-Range") or ""
+            if "/" not in cr:
+                return 0
+            total = int(cr.rsplit("/", 1)[1])
+            return total if total > 0 else 0
+    except Exception:
+        return 0
+
+
+def _fetch_range(url, part_path, start, end, timeout, on_bytes):
+    """下载单个字节区间，断线时从已写入位置重试。"""
+    pos = start
+    last_err = None
+    for attempt in range(4):
+        try:
+            with _http_open(url, timeout=timeout,
+                            headers={"Range": f"bytes={pos}-{end}"}) as resp:
+                if getattr(resp, "status", 200) != 206:
+                    raise IOError(f"服务器不支持分片（HTTP {getattr(resp, 'status', 200)}）")
+                with open(part_path, "r+b") as fp:
+                    fp.seek(pos)
+                    while pos <= end:
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        fp.write(chunk)
+                        pos += len(chunk)
+                        on_bytes(len(chunk))
+            if pos <= end:
+                raise IOError("分片连接提前结束")
+            return
+        except Exception as e:  # noqa: BLE001 - 重试同一分片
+            last_err = e
+            if attempt < 3:
+                time.sleep(0.8 * (attempt + 1))
+    raise last_err or IOError("分片下载失败")
+
+
+def _download_segmented(url, part, total, label, timeout=30, progress=True):
+    """将大文件切成多个 Range 分片并发下载，显著提升限速单连接的镜像速度。"""
+    if total < PARALLEL_MIN_SIZE:
+        return False
+    connections = max(4, min(16, total // (2 * 1024 * 1024)))
+    chunk = int(math.ceil(total / connections / 65536.0) * 65536)
+    ranges = []
+    start = 0
+    while start < total:
+        end = min(total - 1, start + chunk - 1)
+        ranges.append((start, end))
+        start = end + 1
+    with open(part, "wb") as fp:
+        fp.truncate(total)
+    bar = ProgressBar(total, label) if progress else None
+    done = [0]
+    lock = threading.Lock()
+
+    def on_bytes(n):
+        with lock:
+            done[0] += n
+            if bar:
+                bar.update(done[0])
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+        futs = [pool.submit(_fetch_range, url, str(part), s, e, timeout, on_bytes)
+                for s, e in ranges]
+        for fut in concurrent.futures.as_completed(futs):
+            exc = fut.exception()
+            if exc is not None:
+                for f in futs:
+                    f.cancel()
+                if bar:
+                    bar.finish(False)
+                raise exc
+    if done[0] != total:
+        if bar:
+            bar.finish(False)
+        raise IOError(f"分片下载长度不符：{done[0]}/{total}")
+    if bar:
+        bar.finish(True)
+    return True
+
+
+def download(url, dest, label="下载", timeout=30, expected_sha256=None, progress=True,
+             parallel=True):
+    """流式下载到 dest（先写 dest.part，完成后原子替换）。大文件自动 Range 分片并发。"""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     total = 0
     try:
+        if parallel:
+            range_total = _range_probe(url, timeout=timeout)
+            if range_total:
+                try:
+                    print(f"  [{label}] 检测到分片支持，并发下载（{range_total / 1048576:.1f} MB）…")
+                    if _download_segmented(url, part, range_total, label,
+                                           timeout=timeout, progress=progress):
+                        total = range_total
+                        if expected_sha256:
+                            _check_sha256(part, expected_sha256)
+                        os.replace(part, dest)
+                        return dest
+                except Exception as e:  # noqa: BLE001 - 分片失败回退单连接
+                    part.unlink(missing_ok=True)
+                    print("  " + _c("[警告]", "93") + f" 分片下载失败，回退单连接：{str(e)[:120]}")
         with _http_open(url, timeout=timeout) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             bar = ProgressBar(total, label) if progress else None
@@ -182,19 +291,22 @@ def download(url, dest, label="下载", timeout=30, expected_sha256=None, progre
             if bar:
                 bar.finish(True)
         if expected_sha256:
-            h = hashlib.sha256()
-            with open(part, "rb") as fp:
-                for blk in iter(lambda: fp.read(1024 * 1024), b""):
-                    h.update(blk)
-            actual = h.hexdigest().lower()
-            if actual != expected_sha256.lower():
-                part.unlink(missing_ok=True)
-                raise ValueError(f"SHA-256 校验失败：期望 {expected_sha256[:12]}… 实际 {actual[:12]}…")
+            _check_sha256(part, expected_sha256)
         os.replace(part, dest)
         return dest
     except Exception:
         part.unlink(missing_ok=True)
         raise
+
+
+def _check_sha256(path, expected_sha256):
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        for blk in iter(lambda: fp.read(1024 * 1024), b""):
+            h.update(blk)
+    actual = h.hexdigest().lower()
+    if actual != expected_sha256.lower():
+        raise ValueError(f"SHA-256 校验失败：期望 {expected_sha256[:12]}… 实际 {actual[:12]}…")
 
 
 def url_reachable(url, timeout=8):
