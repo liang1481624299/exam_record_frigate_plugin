@@ -171,6 +171,45 @@ def _mediamtx_asset():
     return fname, [base, GITHUB_PROXY + base]
 
 
+def _is_within(base, target):
+    """target 解析后是否位于 base 目录内（兼容 Python 3.8，不使用 3.9+ 的 is_relative_to）。"""
+    base_abs = os.path.abspath(str(base))
+    target_abs = os.path.abspath(str(target))
+    try:
+        return os.path.commonpath([base_abs, target_abs]) == base_abs
+    except ValueError:
+        # Windows 下跨盘符等情况
+        return False
+
+
+def _safe_extract_zip(zf, dest):
+    """解压 zip 并校验每个成员路径，防止 Zip Slip 路径穿越。"""
+    dest_abs = os.path.abspath(str(dest))
+    for info in zf.infolist():
+        name = info.filename.replace("\\", "/")
+        unsafe = (name.startswith("/") or (len(name) >= 2 and name[1] == ":")
+                  or ".." in Path(name).parts)
+        if unsafe or not _is_within(dest_abs, os.path.join(dest_abs, name)):
+            raise RuntimeError("压缩包内含越界路径成员，已中止解压：" + info.filename)
+    zf.extractall(dest_abs)
+
+
+def _safe_extract_tar(tf, dest):
+    """解压 tar；Python 3.12+ 使用 data 安全过滤器，旧版本（3.8–3.11）先校验路径再解压。"""
+    dest_abs = os.path.abspath(str(dest))
+    try:
+        tf.extractall(dest_abs, filter="data")
+    except TypeError:
+        # 旧版 Python 不支持 filter 参数：手动校验全部成员后再按旧行为解压
+        for member in tf.getmembers():
+            name = member.name.replace("\\", "/")
+            unsafe = (name.startswith("/") or (len(name) >= 2 and name[1] == ":")
+                      or ".." in Path(name).parts)
+            if unsafe:
+                raise RuntimeError("压缩包内含越界路径成员，已中止解压：" + member.name)
+        tf.extractall(dest_abs)
+
+
 def install_mediamtx(force=False, log=print):
     target = TOOLS_DIR / _exe_name("mediamtx")
     if target.exists() and not force:
@@ -189,10 +228,10 @@ def install_mediamtx(force=False, log=print):
         extract_dir.mkdir(exist_ok=True)
         if fname.endswith(".zip"):
             with zipfile.ZipFile(tmp) as zf:
-                zf.extractall(extract_dir)
+                _safe_extract_zip(zf, extract_dir)
         else:
             with tarfile.open(tmp, "r:gz") as tf:
-                tf.extractall(extract_dir)
+                _safe_extract_tar(tf, extract_dir)
         found = None
         for p in extract_dir.rglob("mediamtx*"):
             if p.is_file() and (p.name == "mediamtx" or p.name == "mediamtx.exe"):
