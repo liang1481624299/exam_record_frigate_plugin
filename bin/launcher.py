@@ -12,6 +12,7 @@
     FRIGATE_IMAGE       指定 Frigate 镜像（默认自动从本机已有镜像中选择）
     FRIGATE_NO_BROWSER  设为 1 时不自动打开浏览器
     EXAM_SKIP_UPDATE    设为 1 时跳过启动自动更新检查
+    EXAM_CAPTURE_RETRIES  采集启动失败时启动脚本自动重试次数（默认 6）
 """
 import json
 import os
@@ -352,6 +353,40 @@ def ensure_required_tools(retry=True):
     return True
 
 
+def capture_error_retryable(msg):
+    """判断采集启动失败是否属于摄像头短暂未就绪，可自动重试。"""
+    low = str(msg or "").lower()
+    fatal = (
+        "尚未选择摄像头",
+        "找不到 ffmpeg",
+        "找不到 ffprobe",
+        "找不到 mediamtx",
+        "未检测到可用硬件编码器",
+        "仅硬件编码",
+    )
+    if any(k in low for k in fatal):
+        return False
+    transient = (
+        "找不到所选摄像头",
+        "摄像头打不开",
+        "directshow",
+        "引脚连接失败",
+        "renderstream",
+        "connect pins",
+        "设备连接不稳定",
+        "bindtoobject",
+        "画面读取超时",
+        "正被其他程序占用",
+        "device is busy",
+        "already in use",
+        "i/o error",
+        "采集进程启动后立即退出",
+        "ffmpeg 已启动但未向 mediamtx 发布",
+        "rtsp 转发端口",
+    )
+    return any(k in low for k in transient)
+
+
 def capture_runtime_ready():
     """确认采集进程和 MediaMTX RTSP 转发确实都在运行。"""
     try:
@@ -363,8 +398,38 @@ def capture_runtime_ready():
         return False, {}
 
 
+def wait_frigate_running(timeout=90):
+    """等待 Frigate 容器进入 running/healthy 状态，避免前置容器没起来就继续启动控制台。"""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        r = run([
+            "docker", "inspect", "-f",
+            "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}",
+            "frigate",
+        ], timeout=10)
+        line = (r.stdout or "").strip()
+        if line:
+            last = line
+            status, _, health = line.partition("|")
+            if status == "running" and health in ("healthy", "-"):
+                return True, line
+        time.sleep(2)
+    return False, last or "容器未找到"
+
+
+def stop_capture_stack():
+    """只停止采集与 MediaMTX 转发，不回滚已经启动成功的控制台和 Frigate。"""
+    try:
+        api_post("/api/capture/stop", timeout=5)
+    except Exception:
+        pass
+    kill_pid_file(CAPTURE_PID)
+    kill_pid_file(MEDIAMTX_PID)
+
+
 def cleanup_after_failed_start():
-    """启动失败时回滚本次已拉起的控制台、采集、MediaMTX 与 Frigate。"""
+    """仅用于 Docker/Frigate 这一层启动失败时回滚本次已拉起的容器与进程。"""
     try:
         api_post("/api/capture/stop", timeout=5)
     except Exception:
@@ -587,6 +652,12 @@ def cmd_start(args):
             return 1
         docker_ok = True
         ui.ok("Frigate 容器已启动")
+        fr_ok, fr_state = wait_frigate_running(timeout=90)
+        if not fr_ok:
+            ui.error("启动已中止：Frigate 容器未进入就绪状态（" + str(fr_state) + "）")
+            cleanup_after_failed_start()
+            return 1
+        ui.keyval("容器状态", fr_state)
         if fresh_frigate_db:
             sync_frigate_admin_password()
 
@@ -595,10 +666,12 @@ def cmd_start(args):
     if not wait_port(PORT, 25):
         ui.error(f"启动已中止：控制台服务未能在 {PORT} 端口启动")
         ui.info("请查看日志：bin/data/server.err.log")
-        cleanup_after_failed_start()
+        kill_pid_file(SERVER_PID)
+        ui.info("Frigate 容器保持运行，不会被一并停止")
         return 1
     ui.ok("控制台服务已就绪")
 
+    degraded_msg = ""
     ui.step(4, 4, "启动摄像头采集")
     if "--no-capture" in args:
         ui.keyval("采集", "已跳过（--no-capture）")
@@ -606,28 +679,50 @@ def cmd_start(args):
         ui.keyval("采集", "已按 --no-docker 跳过（仅诊断，不用于正式录像）")
     else:
         try:
-            res = api_post("/api/capture/start", timeout=60)
-        except Exception as e:
-            res = {"ok": False, "message": str(e)}
-        if not res.get("ok"):
-            msg = res.get("message") or "采集未启动"
-            ui.error("启动已中止：摄像头采集未启动：" + str(msg))
-            ui.info("MediaMTX RTSP 转发或 FFmpeg 采集未就绪，正在回滚本次已启动的服务，避免出现“程序已打开但无法录像”的假象。")
-            cleanup_after_failed_start()
-            return 1
-        deadline = time.time() + 8
-        ready = False
-        while time.time() < deadline:
-            ready, _info = capture_runtime_ready()
-            if ready:
+            retries = int(os.environ.get("EXAM_CAPTURE_RETRIES", "6"))
+        except ValueError:
+            retries = 6
+        retries = max(1, min(retries, 12))
+        res = {}
+        attempted = 0
+        for attempt in range(1, retries + 1):
+            attempted = attempt
+            try:
+                res = api_post("/api/capture/start", timeout=60)
+            except Exception as e:
+                res = {"ok": False, "message": str(e)}
+            if res.get("ok"):
                 break
-            time.sleep(0.5)
-        if not ready:
-            ui.error("启动已中止：采集或 MediaMTX 未通过运行检查")
-            ui.info("请查看 bin/data/capture.log 与 bin/data/mediamtx.log；已回滚本次启动的服务。")
-            cleanup_after_failed_start()
-            return 1
-        ui.keyval("采集", res.get("message") or res)
+            msg = str(res.get("message") or "采集未启动")
+            if attempt < retries and capture_error_retryable(msg):
+                delay = min(1.0 + attempt * 0.5, 3.5)
+                ui.keyval("采集", f"第 {attempt}/{retries} 次暂未就绪，{delay:.1f} 秒后自动重试")
+                ui.note(msg)
+                time.sleep(delay)
+                continue
+            break
+        if not res.get("ok"):
+            msg = str(res.get("message") or "采集未启动")
+            extra = f"（启动脚本已自动尝试 {attempted} 次）" if attempted > 1 else ""
+            degraded_msg = msg + extra
+            stop_capture_stack()
+            ui.warn("摄像头采集暂未就绪：" + degraded_msg)
+            ui.info("控制台与 Frigate 已保留运行，不回滚 Docker/前端；可在页面查看状态并在摄像头恢复后重试。")
+        else:
+            deadline = time.time() + 8
+            ready = False
+            while time.time() < deadline:
+                ready, _info = capture_runtime_ready()
+                if ready:
+                    break
+                time.sleep(0.5)
+            if not ready:
+                degraded_msg = "采集或 MediaMTX 未通过运行检查"
+                stop_capture_stack()
+                ui.warn("采集运行检查未通过，控制台与 Frigate 保持运行")
+                ui.info("请查看 bin/data/capture.log 与 bin/data/mediamtx.log；控制台仍可打开。")
+            else:
+                ui.keyval("采集", res.get("message") or res)
 
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
         spawn_image_refresh()
@@ -636,6 +731,10 @@ def cmd_start(args):
             ui.info("已打开控制台页面；若浏览器没有弹出，请手动访问 " + URL)
         else:
             ui.info("未能自动打开浏览器，请手动访问 " + URL)
+    if degraded_msg:
+        ui.keyval("控制台", URL)
+        ui.info("Frigate 与控制台保持运行；页面会显示采集状态，摄像头恢复后重新点“开始考试”会自动重试采集。")
+        return 0
     ui.finish(f"控制台地址：{URL}")
     return 0
 
