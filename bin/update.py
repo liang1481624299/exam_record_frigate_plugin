@@ -19,6 +19,7 @@
     }
     也可用环境变量 GITHUB_REPO_URL / GITEE_REPO_URL / EXAM_AUTO_UPDATE=0 覆盖。
 """
+import concurrent.futures
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -261,6 +263,7 @@ def ensure_git_repo(cfg, log):
     for px in GITHUB_PROXIES:
         candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0], px + source_url))
     candidates.append(("GitHub 直连", source_url))
+    candidates = _order_sources(candidates, log)
 
     fetched = False
     for name, url in candidates:
@@ -305,8 +308,48 @@ def _is_crlf_noise(g):
     return not (d.stdout or "").strip()
 
 
+def _probe_git_latency(url, timeout=5):
+    """用 git smart-http 的 info/refs 探测仓库源响应耗时，返回秒数；失败返回 None。"""
+    probe_url = url.rstrip("/") + "/info/refs?service=git-upload-pack"
+    t0 = time.monotonic()
+    try:
+        req = urllib.request.Request(probe_url, headers={
+            "User-Agent": "git/2.40.0",
+            "Accept": "*/*",
+        })
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) >= 400:
+                return None
+            resp.read(512)
+        return time.monotonic() - t0
+    except Exception:
+        return None
+
+
+def _order_sources(candidates, log):
+    """并行探测各代码源延迟，快的排前面；全部探测失败时保持原顺序兜底。"""
+    if len(candidates) <= 1:
+        return candidates
+    probed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+        futs = {pool.submit(_probe_git_latency, url): (name, url) for name, url in candidates}
+        for fut in concurrent.futures.as_completed(futs):
+            name, url = futs[fut]
+            try:
+                dt = fut.result()
+            except Exception:
+                dt = None
+            probed.append((dt, name, url))
+    probed.sort(key=lambda x: (x[0] is None, x[0] if x[0] is not None else 0))
+    parts = []
+    for dt, name, _ in probed:
+        parts.append(f"{name} 不可达" if dt is None else f"{name} {dt:.2f}s")
+    log("  [测速] " + "  |  ".join(parts))
+    return [(name, url) for _, name, url in probed]
+
+
 def _fetch_sources(cfg, g, env, log):
-    """依次从 GitHub / 加速代理 / Gitee fetch main，返回 (ok, source_name, error)。"""
+    """按测速排序从 Gitee / GitHub 加速代理 / GitHub 直连 fetch main，返回 (ok, source_name, error)。"""
     candidates = []
     if cfg.get("gitee_url"):
         candidates.append(("Gitee", cfg["gitee_url"]))
@@ -315,6 +358,7 @@ def _fetch_sources(cfg, g, env, log):
             candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0],
                               px + cfg["github_url"]))
         candidates.append(("GitHub 直连", cfg["github_url"]))
+    candidates = _order_sources(candidates, log)
     errs = []
     for name, url in candidates:
         log(f"[更新] 尝试从 {name} 获取最新代码…")
