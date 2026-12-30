@@ -354,17 +354,31 @@ def tcp_open(port, host="127.0.0.1", timeout=0.6):
 def ensure_mediamtx():
     if tcp_open(RTSP_PORT):
         return True
+    try:
+        if not MEDIAMTX.exists():
+            return False
+    except Exception:
+        pass
     log = open(MEDIAMTX_LOG, "ab")
     p = subprocess.Popen(
         [str(MEDIAMTX), str(MEDIAMTX_YML)],
         stdout=log, stderr=log, cwd=str(ROOT),
         creationflags=CREATE_NO_WINDOW,
     )
+    log.close()
     MEDIAMTX_PID.write_text(str(p.pid))
     for _ in range(30):
         time.sleep(0.25)
+        if p.poll() is not None:
+            try:
+                MEDIAMTX_PID.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return False
         if tcp_open(RTSP_PORT):
             return True
+    # 超时未监听：清理本次拉起的进程，避免残留僵尸进程
+    kill_pid_file(MEDIAMTX_PID)
     return False
 
 
@@ -567,6 +581,10 @@ def start_capture(st=None):
                 CAPTURE_PID.write_text(str(p.pid))
                 time.sleep(1.6)
                 if p.poll() is None:
+                    if not tcp_open(RTSP_PORT):
+                        stop_capture()
+                        last_err = f"{enc}: RTSP 转发端口 {RTSP_PORT} 未监听（mediamtx 中间层中断）"
+                        continue
                     if str(st.get("last_encoder") or "") != enc:
                         st["last_encoder"] = enc
                         try:

@@ -306,6 +306,67 @@ def api_post(path, body=None, timeout=30):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _required_tools_bad():
+    """返回未就绪的启动硬依赖列表；FFmpeg/FFprobe/MediaMTX 缺一不可。"""
+    try:
+        import tools_bootstrap
+        rows = tools_bootstrap.check_all()
+    except Exception as e:  # noqa: BLE001
+        return ["工具检查异常：" + str(e)[:120]]
+    by_name = {r.get("name"): r for r in rows}
+    bad = []
+    for name in ("ffmpeg", "ffprobe", "mediamtx"):
+        row = by_name.get(name) or {}
+        if not row.get("ok") or not row.get("version"):
+            detail = "未找到" if not row.get("ok") else "无法运行"
+            bad.append(f"{name}（{detail}）")
+    return bad
+
+
+def ensure_required_tools():
+    """启动硬门禁：必需工具未就绪时不允许继续启动。"""
+    try:
+        import tools_bootstrap
+        tools_bootstrap.ensure_all(log=ui.info, names=["ffmpeg", "ffprobe", "mediamtx"])
+    except Exception as e:  # noqa: BLE001
+        ui.warn("必需工具检查异常：" + str(e)[:160])
+    bad = _required_tools_bad()
+    if bad:
+        ui.error("启动已中止：必需组件未就绪：" + "、".join(bad))
+        ui.info("FFmpeg / FFprobe 负责采集与校验，MediaMTX 负责 RTSP 转发；缺少任一组件都无法录制有效画面。")
+        ui.info("请检查网络后重新双击启动脚本，或使用离线部署包补齐 bin/tools/。")
+        return False
+    return True
+
+
+def capture_runtime_ready():
+    """确认采集进程和 MediaMTX RTSP 转发确实都在运行。"""
+    try:
+        with urllib.request.urlopen(URL + "/api/overview", timeout=5) as resp:
+            info = json.loads(resp.read().decode("utf-8", "replace"))
+        return bool((info.get("capture") or {}).get("running")
+                    and (info.get("mediamtx") or {}).get("listening")), info
+    except Exception:
+        return False, {}
+
+
+def cleanup_after_failed_start():
+    """启动失败时回滚本次已拉起的控制台、采集、MediaMTX 与 Frigate。"""
+    try:
+        api_post("/api/capture/stop", timeout=5)
+    except Exception:
+        pass
+    kill_pid_file(CAPTURE_PID)
+    kill_pid_file(MEDIAMTX_PID)
+    kill_pid_file(SERVER_PID)
+    comp = compose_cmd()
+    if comp:
+        try:
+            run(comp + ["down"], timeout=120)
+        except Exception:
+            pass
+
+
 def _clean_update_line(line):
     line = re.sub(r"^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+\]\s*", "", (line or "").strip())
     line = re.sub(r"^\[(更新|镜像)\]\s*", "", line)
@@ -465,92 +526,107 @@ def cmd_start(args):
         except Exception as e:  # noqa: BLE001
             ui.warn("工具检查异常：" + str(e)[:120])
 
-    # 控制台服务先启动：即使 Docker/Frigate 未就绪，也能打开页面做摄像头识别、
-    # 设备设置与试录自检，避免考场机因容器问题完全无法操作。
-    ui.step(2, 4, "启动控制台服务")
+    # 启动硬门禁：FFmpeg/FFprobe/MediaMTX 任一未就绪都不得继续，避免无画面却显示启动成功
+    if not ensure_required_tools():
+        return 1
+
+    skip_docker = ("--no-docker" in args) or os.environ.get("EXAM_SKIP_DOCKER") in ("1", "true", "True")
+    docker_ok = False
+    ui.step(2, 4, "检查容器运行时并启动 Frigate 容器")
+    if skip_docker:
+        ui.keyval("容器", "已按 --no-docker / EXAM_SKIP_DOCKER=1 跳过（仅诊断模式）")
+    else:
+        runtime = docker_runtime.ensure_runtime(log=ui.info, timeout=240, auto_install=True)
+        if not runtime:
+            ui.error("启动已中止：无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima / Rancher）")
+            if IS_MAC:
+                ui.info("请确认已安装并启动 Docker Desktop 后重新运行启动脚本")
+            elif IS_WIN:
+                ui.info("请启动 Docker Desktop（首次使用需等待 WSL2 与 Docker 初始化）后重新运行启动脚本")
+            else:
+                ui.info("请启动 docker 服务：sudo systemctl start docker，并确认当前用户在 docker 组")
+            return 1
+        ui.ok("容器运行时就绪：" + docker_runtime.describe(runtime))
+        comp = compose_cmd()
+        if not comp:
+            ui.error("启动已中止：未找到 docker compose（或 docker-compose）")
+            return 1
+        img = pick_image()
+        if not img:
+            img = pull_missing_image()
+        if not img:
+            ui.error("启动已中止：本机没有可用的 Frigate 镜像，自动拉取也失败")
+            ui.info("请检查网络后重试，或手动执行 docker pull docker.cnb.cool/frigate-cn/frigate:stable")
+            return 1
+        ui.keyval("使用镜像", img)
+        ensure_runtime_config()
+        env = os.environ.copy()
+        env["FRIGATE_IMAGE"] = img
+        # 让 compose 容器平台与本地镜像架构一致：Apple Silicon 原生 arm64，amd64 镜像走 Rosetta
+        img_arch = docker_runtime.image_local_arch(img)
+        if not img_arch:
+            img_arch = "arm64" if docker_runtime.native_platform(runtime).endswith("arm64") else "amd64"
+        env["DOCKER_DEFAULT_PLATFORM"] = "linux/" + img_arch
+        ui.keyval("容器平台", env["DOCKER_DEFAULT_PLATFORM"])
+        fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
+        r = compose_up(comp, env)
+        if r.returncode != 0:
+            ui.error("启动已中止：Frigate 容器启动失败")
+            ui.info((r.stderr or r.stdout or "").strip()[-600:])
+            cleanup_after_failed_start()
+            return 1
+        docker_ok = True
+        ui.ok("Frigate 容器已启动")
+        if fresh_frigate_db:
+            sync_frigate_admin_password()
+
+    ui.step(3, 4, "启动控制台服务")
     start_server()
     if not wait_port(PORT, 25):
-        ui.error(f"控制台服务未能在 {PORT} 端口启动")
+        ui.error(f"启动已中止：控制台服务未能在 {PORT} 端口启动")
         ui.info("请查看日志：bin/data/server.err.log")
+        cleanup_after_failed_start()
         return 1
     ui.ok("控制台服务已就绪")
+
+    ui.step(4, 4, "启动摄像头采集")
+    if "--no-capture" in args:
+        ui.keyval("采集", "已跳过（--no-capture）")
+    elif not docker_ok:
+        ui.keyval("采集", "已按 --no-docker 跳过（仅诊断，不用于正式录像）")
+    else:
+        try:
+            res = api_post("/api/capture/start", timeout=60)
+        except Exception as e:
+            res = {"ok": False, "message": str(e)}
+        if not res.get("ok"):
+            msg = res.get("message") or "采集未启动"
+            ui.error("启动已中止：摄像头采集未启动：" + str(msg))
+            ui.info("MediaMTX RTSP 转发或 FFmpeg 采集未就绪，正在回滚本次已启动的服务，避免出现“程序已打开但无法录像”的假象。")
+            cleanup_after_failed_start()
+            return 1
+        deadline = time.time() + 8
+        ready = False
+        while time.time() < deadline:
+            ready, _info = capture_runtime_ready()
+            if ready:
+                break
+            time.sleep(0.5)
+        if not ready:
+            ui.error("启动已中止：采集或 MediaMTX 未通过运行检查")
+            ui.info("请查看 bin/data/capture.log 与 bin/data/mediamtx.log；已回滚本次启动的服务。")
+            cleanup_after_failed_start()
+            return 1
+        ui.keyval("采集", res.get("message") or res)
+
+    if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
+        spawn_image_refresh()
     if os.environ.get("FRIGATE_NO_BROWSER") not in ("1", "true", "True"):
         if open_browser(URL):
             ui.info("已打开控制台页面；若浏览器没有弹出，请手动访问 " + URL)
         else:
             ui.info("未能自动打开浏览器，请手动访问 " + URL)
-
-    skip_docker = ("--no-docker" in args) or os.environ.get("EXAM_SKIP_DOCKER") in ("1", "true", "True")
-    docker_ok = False
-    ui.step(3, 4, "检查容器运行时并启动 Frigate 容器")
-    if skip_docker:
-        ui.keyval("容器", "已按 --no-docker / EXAM_SKIP_DOCKER=1 跳过，仅使用控制台与摄像头诊断")
-    else:
-        runtime = docker_runtime.ensure_runtime(log=ui.info, timeout=240, auto_install=True)
-        if not runtime:
-            ui.warn("无法连接容器运行时（Docker Desktop / Kiri / OrbStack / Colima / Rancher）")
-            if IS_MAC:
-                ui.info("未检测到已有运行时且自动安装未完成，请确认已安装官方 Docker Desktop 后重试")
-            elif IS_WIN:
-                ui.info("请启动 Docker Desktop（首次使用需等待 WSL2 与 Docker 初始化）后重试")
-            else:
-                ui.info("请启动 docker 服务：sudo systemctl start docker，并确认当前用户在 docker 组")
-            ui.warn("控制台仍可用于摄像头识别、设备设置与试录自检；Frigate 录像/导出需容器恢复后重启本脚本。")
-        else:
-            ui.ok("容器运行时就绪：" + docker_runtime.describe(runtime))
-            comp = compose_cmd()
-            if not comp:
-                ui.warn("未找到 docker compose（或 docker-compose），Frigate 容器未启动")
-            else:
-                img = pick_image()
-                if not img:
-                    img = pull_missing_image()
-                if not img:
-                    ui.warn("本机没有可用的 Frigate 镜像，自动拉取也失败")
-                    ui.info("请检查网络后重试，或手动执行 docker pull docker.cnb.cool/frigate-cn/frigate:stable")
-                else:
-                    ui.keyval("使用镜像", img)
-                    ensure_runtime_config()
-                    env = os.environ.copy()
-                    env["FRIGATE_IMAGE"] = img
-                    # 让 compose 容器平台与本地镜像架构一致：Apple Silicon 原生 arm64，amd64 镜像走 Rosetta
-                    img_arch = docker_runtime.image_local_arch(img)
-                    if not img_arch:
-                        img_arch = "arm64" if docker_runtime.native_platform(runtime).endswith("arm64") else "amd64"
-                    env["DOCKER_DEFAULT_PLATFORM"] = "linux/" + img_arch
-                    ui.keyval("容器平台", env["DOCKER_DEFAULT_PLATFORM"])
-                    fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
-                    r = compose_up(comp, env)
-                    if r.returncode != 0:
-                        ui.warn("Frigate 容器启动失败")
-                        ui.info((r.stderr or r.stdout or "").strip()[-600:])
-                    else:
-                        docker_ok = True
-                        ui.ok("Frigate 容器已启动")
-                        if fresh_frigate_db:
-                            sync_frigate_admin_password()
-
-    ui.step(4, 4, "启动摄像头采集")
-    if not docker_ok:
-        ui.keyval("采集", "Frigate 未就绪，已跳过自动采集；可在页面「设备设置」识别摄像头，容器恢复后重启脚本即可录像")
-    elif "--no-capture" in args:
-        ui.keyval("采集", "已跳过（--no-capture）")
-    else:
-        try:
-            res = api_post("/api/capture/start")
-            ui.keyval("采集", res.get("message") or res)
-        except Exception as e:
-            ui.warn("启动采集失败：" + str(e))
-
-    if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
-        spawn_image_refresh()
     ui.finish(f"控制台地址：{URL}")
-    if not docker_ok and not skip_docker:
-        # 降级时保留终端窗口，让信息员能看到容器未就绪的提示（双击 .command 时尤其需要）
-        try:
-            input("控制台已在浏览器打开。按回车键关闭本窗口（后台服务继续运行）...")
-        except Exception:
-            pass
     return 0
 
 

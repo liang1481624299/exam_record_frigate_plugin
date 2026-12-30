@@ -45,6 +45,7 @@ MIN_VERSIONS = {
 }
 
 GITHUB_PROXIES = [
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
     "https://ghproxy.net/",
     "https://ghfast.top/",
@@ -162,15 +163,16 @@ def check_all():
     for name in ("ffmpeg", "ffprobe", "mediamtx", "git"):
         path = find_tool(name)
         version = detect_version(name, path) if path else ""
+        ok = bool(path and version)
         source = "bin/tools" if path and str(path).startswith(str(TOOLS_DIR)) else ("系统 PATH" if path else "")
         result.append({
             "name": name,
-            "ok": bool(path),
+            "ok": ok,
             "version": version,
             "path": str(path) if path else "",
             "source": source,
             "latest": MEDIAMTX_VERSION if name == "mediamtx" else "",
-            "need_update": bool(path and is_outdated(name, version)),
+            "need_update": bool(ok and is_outdated(name, version)),
         })
     result.append({
         "name": "python",
@@ -308,11 +310,12 @@ def _mediamtx_asset():
     }
     fname = files.get(key)
     if not fname:
-        return None, None
+        return None, [], None
     base = f"https://github.com/bluenviron/mediamtx/releases/download/{MEDIAMTX_VERSION}/{fname}"
-    urls = [("GitHub 直连", base)]
-    urls += [(f"加速 {p.split('//')[1].split('/')[0]}", p + base) for p in GITHUB_PROXIES]
-    return fname, urls
+    # 优先国内可用的 GitHub 加速源，官方直连仅作为最后兜底
+    domestic = [(f"国内加速 {p.split('//')[1].split('/')[0]}", p + base) for p in GITHUB_PROXIES]
+    official = ("GitHub 官方源（慢速兜底）", base)
+    return fname, domestic, official
 
 
 def _is_within(base, target):
@@ -354,18 +357,24 @@ def _safe_extract_tar(tf, dest):
 
 def install_mediamtx(force=False, log=print):
     target = TOOLS_DIR / _exe_name("mediamtx")
-    if target.exists() and not force:
+    if target.exists() and not force and detect_version("mediamtx", target):
         return True
-    fname, urls = _mediamtx_asset()
+    fname, domestic, official = _mediamtx_asset()
     if not fname:
         log(f"  [mediamtx] 当前平台 {platform_key()} 无预编译包，请手动安装。")
         return False
     TOOLS_DIR.mkdir(parents=True, exist_ok=True)
     tmp = TOOLS_DIR / (".dl_" + fname)
     try:
-        progress.download_first(
-            urls, tmp, label="MediaMTX", timeout=180, head_timeout=6,
-            min_size=1_000_000, progress=True)
+        try:
+            progress.download_first(
+                domestic, tmp, label="MediaMTX（国内加速）", timeout=300, head_timeout=6,
+                min_size=1_000_000, progress=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"  [mediamtx] 国内加速源下载失败，尝试 GitHub 官方源：{str(e)[:160]}")
+            progress.download_first(
+                [official], tmp, label="MediaMTX（官方兜底）", timeout=300,
+                head_timeout=6, min_size=1_000_000, progress=True, probe=False)
         extract_dir = TOOLS_DIR / ".extract_mediamtx"
         shutil.rmtree(extract_dir, ignore_errors=True)
         extract_dir.mkdir(exist_ok=True)
@@ -467,13 +476,13 @@ def ensure_all(log=print, auto_install=True, names=None):
             log("  [工具] 补齐便携 FFmpeg/ffprobe（优先 npmmirror 国内镜像，自动测速）…")
             ok = install_ffmpeg(force=bool(row.get("need_update")), log=log)
             if not ok:
-                log("  [警告] ffmpeg/ffprobe 未就绪，摄像头采集与视频处理可能不可用。")
+                log("  [错误] ffmpeg/ffprobe 未就绪，启动将被阻止。")
             continue
         if name == "mediamtx":
-            log("  [工具] 补齐 MediaMTX（GitHub 多加速源自动测速）…")
+            log("  [工具] 补齐 MediaMTX（国内加速源优先，自动测速）…")
             ok = install_mediamtx(force=bool(row.get("need_update")), log=log)
             if not ok:
-                log("  [警告] mediamtx 未就绪，摄像头采集链路可能不可用（不影响 Frigate 容器启动）。")
+                log("  [错误] mediamtx 未就绪，启动将被阻止。")
             continue
         if name == "git":
             if IS_WIN:

@@ -49,20 +49,11 @@ function Measure-UrlSpeed([string]$Url) {
 }
 
 Write-Banner
+# 国内源优先，官方源只作为失败兜底；不再对慢速官方源做测速竞速
 $Sources = @(
     @{ Name = 'npmmirror 国内镜像'; Url = 'https://registry.npmmirror.com/-/binary/python/3.13.5/python-3.13.5-embed-amd64.zip' },
-    @{ Name = 'python.org 官方源'; Url = 'https://www.python.org/ftp/python/3.13.5/python-3.13.5-embed-amd64.zip' }
+    @{ Name = 'python.org 官方源（兜底）'; Url = 'https://www.python.org/ftp/python/3.13.5/python-3.13.5-embed-amd64.zip' }
 )
-
-Write-Step '正在测速 Python 下载源（各取前 512 KB，最多等 6 秒）...'
-foreach ($S in $Sources) {
-    $S.Speed = Measure-UrlSpeed $S.Url
-}
-$ProbeText = ($Sources | ForEach-Object {
-    if ($_.Speed -gt 0) { '{0} {1:N1} MB/s' -f $_.Name, ($_.Speed / 1MB) } else { '{0} 不可达/超时' -f $_.Name }
-}) -join '  |  '
-Write-Host ('  [测速] ' + $ProbeText) -ForegroundColor Cyan
-$Sources = $Sources | Sort-Object -Property @{ Expression = { $_.Speed }; Descending = $true }
 
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_py_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp -Force | Out-Null

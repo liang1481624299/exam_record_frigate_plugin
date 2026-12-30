@@ -24,10 +24,11 @@ function Invoke-Download {
 }
 
 $Version = 'v1.23.0'
-$Asset = "mediamtx_$($Version.TrimStart('v'))_windows_amd64.zip"
+$Asset = "mediamtx_$($Version)_windows_amd64.zip"
 $Sources = @(
-    @{ Name = 'official GitHub'; Url = "https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
-    @{ Name = 'GitHub via gh-proxy'; Url = "https://gh-proxy.com/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" }
+    @{ Name = 'GitHub via gh-proxy.org'; Url = "https://gh-proxy.org/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
+    @{ Name = 'GitHub via gh-proxy.com'; Url = "https://gh-proxy.com/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
+    @{ Name = 'official GitHub'; Url = "https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" }
 )
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_mtx_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
