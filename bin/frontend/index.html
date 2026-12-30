@@ -497,6 +497,94 @@
   .btn-exam.start:hover:not(:disabled) { background: var(--success-hover); }
   .btn-exam.stop { background: var(--danger); }
   .btn-exam.stop:hover:not(:disabled) { background: var(--danger-hover); }
+  .btn-exam.manual-start { height: 40px; padding: 0 16px; font-size: 13.5px; background: var(--accent); }
+  .btn-exam.manual-start:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-exam.manual-stop { height: 40px; padding: 0 16px; font-size: 13.5px; background: var(--warning); }
+  .btn-exam.manual-stop:hover:not(:disabled) { background: var(--warning-text); }
+
+  /* ---- Always-visible status strip: exam phase + Frigate actual recording ---- */
+  .status-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .status-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .status-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .status-value {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex: 0 0 auto;
+  }
+  .status-dot.ok { background: var(--success); }
+  .status-dot.rec { background: var(--danger); animation: statusBlink 1.3s infinite; }
+  .status-dot.warn { background: var(--warning); }
+  .status-dot.fail { background: var(--danger); }
+  @keyframes statusBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+  .status-item.live { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: var(--danger-soft); }
+  .status-item.ok { border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: var(--success-soft); }
+
+  /* ---- Manual recording bar (only shown once exam starts) ---- */
+  .manual-bar {
+    display: none;
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 12px;
+    background: var(--surface-2);
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .manual-bar.show { display: flex; }
+  .manual-info { min-width: 0; flex: 1 1 260px; }
+  .manual-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .manual-title { font-size: 13.5px; font-weight: 700; }
+  .manual-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .manual-pill.live { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: var(--danger-soft); }
+  .manual-pill.warn { color: var(--warning-text); border-color: color-mix(in srgb, var(--warning) 35%, var(--border)); background: var(--warning-soft); }
+  .manual-pill.ok { color: var(--success-text); border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: var(--success-soft); }
+  .manual-pill.fail { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: var(--danger-soft); }
+  .manual-sub { margin-top: 4px; font-size: 12.5px; color: var(--text-secondary); line-height: 1.45; word-break: break-word; }
+  .manual-actions { display: flex; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
 
   .control-foot {
     margin-top: 12px;
@@ -1385,6 +1473,9 @@
     .wrap { padding: 14px 14px 36px; }
     .divider-v { display: none; }
     .exam-btns { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .status-strip { grid-template-columns: 1fr; }
+    .manual-actions { width: 100%; }
+    .manual-actions .btn-exam { flex: 1 1 140px; }
     .tabs-bar { max-width: none; }
     .tab-btn { font-size: 12.5px; padding: 0 8px; gap: 6px; }
     .preview-meta-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1532,9 +1623,38 @@
         </button>
       </div>
     </div>
+    <div class="status-strip" aria-label="实时状态">
+      <div class="status-item" id="status-exam-item">
+        <span class="status-label">考试状态</span>
+        <span class="status-value"><i class="status-dot" id="status-exam-dot"></i><span id="status-exam-text">未开始考试</span></span>
+      </div>
+      <div class="status-item" id="status-rec-item">
+        <span class="status-label">录制状态</span>
+        <span class="status-value"><i class="status-dot" id="status-rec-dot"></i><span id="status-rec-text">暂无录制</span></span>
+      </div>
+    </div>
+    <div class="manual-bar" id="manual-rec-bar">
+      <div class="manual-info">
+        <div class="manual-title-row">
+          <span class="manual-title">手动录制</span>
+          <span class="manual-pill" id="manual-rec-pill">待命</span>
+        </div>
+        <div class="manual-sub" id="manual-rec-status">开始考试后可手动截取当前片段，保存到 exports/manual。</div>
+      </div>
+      <div class="manual-actions">
+        <button class="btn-exam manual-start" id="btn-manual-start" type="button" onclick="startManualRecord()">
+          <svg class="ico ico-16"><use href="#i-play"/></svg>
+          <span>开始录制</span>
+        </button>
+        <button class="btn-exam manual-stop" id="btn-manual-stop" type="button" onclick="stopManualRecord()">
+          <svg class="ico ico-16"><use href="#i-square"/></svg>
+          <span>停止录制</span>
+        </button>
+      </div>
+    </div>
     <div class="control-foot">
       <svg class="ico ico-14"><use href="#i-info"/></svg>
-      <span>点击「开始考试」后连续录制至停止；考生进入画面区域自动记段、离开自动结束，无需中途手动操作。</span>
+      <span>开始考试后可随时手动开启/停止录制片段；是否真正在录以「录制状态」显示的 Frigate 实际录像为准。</span>
     </div>
   </section>
 
@@ -1911,6 +2031,7 @@ let OVERVIEW = null;
 let CAMERAS = null;
 let BATCH = null;
 let EXAM_BUSY = false;
+let MANUAL_BUSY = false;
 let SETTINGS_DIRTY = false;
 let LAST_OVERVIEW_AT = 0;
 
@@ -2299,6 +2420,36 @@ async function startExam() {
   await refreshOverview();
 }
 
+async function startManualRecord() {
+  if (MANUAL_BUSY) return;
+  MANUAL_BUSY = true;
+  if (OVERVIEW) renderManualBar(OVERVIEW);
+  try {
+    const r = await api("/api/manual_record/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) toast("手动录制已开始", "success", 3000);
+    else toast("无法开始录制：" + (r.error || "未知错误"), "error", 5000);
+  } catch (e) {
+    toast("无法开始录制：" + e, "error", 5000);
+  }
+  MANUAL_BUSY = false;
+  await refreshOverview();
+}
+
+async function stopManualRecord() {
+  if (MANUAL_BUSY) return;
+  MANUAL_BUSY = true;
+  if (OVERVIEW) renderManualBar(OVERVIEW);
+  try {
+    const r = await api("/api/manual_record/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (r.ok) toast("已停止手动录制，正在保存手动片段…", "info", 4000);
+    else toast("停止手动录制失败：" + (r.error || "未知错误"), "error", 5000);
+  } catch (e) {
+    toast("停止手动录制失败：" + e, "error", 5000);
+  }
+  MANUAL_BUSY = false;
+  await refreshOverview();
+}
+
 function openStopModal() {
   if (EXAM_BUSY) return;
   const phase = OVERVIEW && OVERVIEW.exam ? OVERVIEW.exam.phase : "idle";
@@ -2433,6 +2584,100 @@ function renderExam(ex) {
   });
 }
 
+function paintStatus(itemId, dotId, textId, text, dotCls, itemCls) {
+  const item = $(itemId);
+  if (item) item.className = "status-item" + (itemCls ? " " + itemCls : "");
+  const dot = $(dotId);
+  if (dot) dot.className = "status-dot" + (dotCls ? " " + dotCls : "");
+  const txt = $(textId);
+  if (txt) txt.textContent = text;
+}
+
+function renderLiveStatus(o) {
+  const ex = o.exam || {};
+  const phase = ex.phase || "idle";
+  let examText = "未开始考试";
+  let examDot = "";
+  let examItem = "";
+  if (phase === "preparing") {
+    examText = "正在准备考试";
+    examDot = "warn";
+  } else if (phase === "recording") {
+    if (ex.needs_recovery) {
+      examText = "考试中断 · 待恢复";
+      examDot = "fail";
+    } else {
+      examText = "正在考试";
+      examDot = "rec";
+      examItem = "live";
+    }
+  } else if (phase === "exporting") {
+    examText = "考试已停止 · 保存中";
+    examDot = "warn";
+  } else if (ex.end_at) {
+    examText = "已停止考试";
+    examDot = "ok";
+    examItem = "ok";
+  }
+  paintStatus("status-exam-item", "status-exam-dot", "status-exam-text", examText, examDot, examItem);
+
+  // Recording status follows Frigate actual recording segments, independent of exam buttons.
+  const rec = o.recording || {};
+  const rst = rec.state || "unknown";
+  if (rst === "recording") {
+    paintStatus("status-rec-item", "status-rec-dot", "status-rec-text", "正在录制", "rec", "live");
+  } else if (rst === "stopped") {
+    paintStatus("status-rec-item", "status-rec-dot", "status-rec-text", "暂无录制", "", "");
+  } else {
+    paintStatus("status-rec-item", "status-rec-dot", "status-rec-text", "无法确认", "warn", "");
+  }
+}
+
+function renderManualBar(o) {
+  const ex = o.exam || {};
+  const phase = ex.phase || "idle";
+  const m = o.manual || {};
+  const mstate = m.state || "idle";
+  const bar = $("manual-rec-bar");
+  if (!bar) return;
+  const show = phase === "recording" || phase === "exporting" || mstate === "recording" || mstate === "exporting";
+  bar.classList.toggle("show", show);
+  if (!show) return;
+
+  let pill = "待命";
+  let pillCls = "";
+  let sub = "点击「开始录制」可手动截取当前片段，保存到 exports/manual。";
+  if (mstate === "recording") {
+    pill = "录制中";
+    pillCls = "live";
+    const dur = m.start_at ? Math.max(0, Math.floor(Date.now() / 1000 - m.start_at)) : 0;
+    sub = `正在手动录制当前场次片段 · ${fmtDur(dur)}`;
+  } else if (mstate === "exporting") {
+    pill = "保存中";
+    pillCls = "warn";
+    sub = "正在停止并从 Frigate 导出手动片段，请稍候…";
+  } else if (mstate === "done") {
+    pill = "已保存";
+    pillCls = "ok";
+    const fname = String(m.file || m.name || "手动片段").split(/[\\/]/).pop();
+    const parts = [fname];
+    if (m.duration_sec != null) parts.push(fmtDur(m.duration_sec));
+    if (m.size_mb != null) parts.push(m.size_mb + " MB");
+    sub = "已保存：" + parts.join(" · ");
+  } else if (mstate === "failed") {
+    pill = "保存失败";
+    pillCls = "fail";
+    sub = "保存失败：" + (m.error || "未知错误");
+  }
+  const pillEl = $("manual-rec-pill");
+  pillEl.textContent = pill;
+  pillEl.className = "manual-pill" + (pillCls ? " " + pillCls : "");
+  $("manual-rec-status").textContent = sub;
+
+  $("btn-manual-start").disabled = MANUAL_BUSY || phase !== "recording" || mstate === "recording" || mstate === "exporting";
+  $("btn-manual-stop").disabled = MANUAL_BUSY || mstate !== "recording";
+}
+
 // ---------------- Overview / Snapshot / Exports
 function renderOverview(o) {
   OVERVIEW = o;
@@ -2468,6 +2713,8 @@ function renderOverview(o) {
   if (document.activeElement !== $("inp-manual") && !$("inp-manual").value) $("inp-manual").value = s.manual_dir || "";
 
   renderExam(ex);
+  renderLiveStatus(o);
+  renderManualBar(o);
 
   const cam = (o.frigate && o.frigate.camera) || {};
   const online = o.frigate.ok && o.capture.running && cam.camera_fps > 0;
@@ -2858,7 +3105,10 @@ async function boot() {
   $("meta-room").addEventListener("change", saveExamMeta);
   $("meta-session").addEventListener("change", saveExamMeta);
 
-  setInterval(updateRecordingSub, 1000);
+  setInterval(() => {
+    updateRecordingSub();
+    if (OVERVIEW) renderManualBar(OVERVIEW);
+  }, 1000);
   setInterval(refreshOverview, 2000);
   setInterval(refreshSnapshot, 1200);
   setInterval(loadExports, 6000);
