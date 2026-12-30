@@ -265,6 +265,17 @@ def ensure_runtime_config():
         if not dst.exists() and src.exists():
             shutil.copy2(src, dst)
             ui.info("已从模板生成 " + target)
+    if IS_MAC:
+        # macOS 上 Frigate 重启极慢：固定连续保留配置，由控制台在考试开始/结束时用运行时接口开关录像
+        cfg = cfg_dir / "config.yaml"
+        try:
+            if cfg.exists():
+                txt = cfg.read_text(encoding="utf-8")
+                new_txt = re.sub(r"(?m)^(\s{2}continuous:\s*\n\s{4}days:\s*)0\s*$", r"\g<1>3", txt)
+                if new_txt != txt:
+                    cfg.write_text(new_txt, encoding="utf-8")
+        except Exception:
+            pass
 
 
 def fix_shell_line_endings():
@@ -390,7 +401,7 @@ def capture_error_retryable(msg):
 def capture_runtime_ready():
     """确认采集进程和 MediaMTX RTSP 转发确实都在运行。"""
     try:
-        with urllib.request.urlopen(URL + "/api/overview", timeout=5) as resp:
+        with urllib.request.urlopen(URL + "/api/overview", timeout=20) as resp:
             info = json.loads(resp.read().decode("utf-8", "replace"))
         return bool((info.get("capture") or {}).get("running")
                     and (info.get("mediamtx") or {}).get("listening")), info
@@ -652,7 +663,7 @@ def cmd_start(args):
             return 1
         docker_ok = True
         ui.ok("Frigate 容器已启动")
-        fr_ok, fr_state = wait_frigate_running(timeout=90)
+        fr_ok, fr_state = wait_frigate_running(timeout=240 if IS_MAC else 90)
         if not fr_ok:
             ui.error("启动已中止：Frigate 容器未进入就绪状态（" + str(fr_state) + "）")
             cleanup_after_failed_start()
@@ -709,7 +720,7 @@ def cmd_start(args):
             ui.warn("摄像头采集暂未就绪：" + degraded_msg)
             ui.info("控制台与 Frigate 已保留运行，不回滚 Docker/前端；可在页面查看状态并在摄像头恢复后重试。")
         else:
-            deadline = time.time() + 8
+            deadline = time.time() + 30
             ready = False
             while time.time() < deadline:
                 ready, _info = capture_runtime_ready()

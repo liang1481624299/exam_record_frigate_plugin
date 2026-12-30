@@ -568,9 +568,9 @@ def build_capture_args(st, encoder=None, default_format=False, with_audio=None, 
         args += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
                  "-profile:v", "high", "-pix_fmt", "yuv420p"] + rate_args
     if has_audio:
-        if IS_WIN and mf_size:
-            # 麦克风 DirectShow 时间戳有抖动，重采样后按采样序号重排 PTS，避免
-            # Frigate 拉流时 AAC 包时间戳倒退导致 10 秒录像中断重启。
+        if (IS_WIN and mf_size) or IS_MAC:
+            # 麦克风时间戳有抖动（Windows DirectShow / macOS avfoundation），重采样后按
+            # 采样序号重排 PTS，避免 Frigate 拉流时 AAC 包时间戳倒退导致 10 秒录像中断重启。
             args += ["-af", "aresample=48000:async=1,asetpts=N/SR/TB"]
         args += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
     else:
@@ -654,7 +654,7 @@ def _friendly_capture_error(raw):
     return raw[:220] if raw else "未知错误"
 
 
-def _probe_rtsp_video_ready(timeout=6.0):
+def _probe_rtsp_video_ready(timeout=15.0):
     """确认 MediaMTX 上真的能读到带分辨率的视频流（避免仅“已发布”但 0 帧的假成功）。"""
     if not _bin_exists(FFPROBE):
         return True
@@ -789,8 +789,8 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
             except Exception:
                 pass
             CAPTURE_PID.write_text(str(p.pid))
-            published = _wait_capture_publishing(p, log_pos, timeout=12.0)
-            ready = published and p.poll() is None and mf.poll() is None and _probe_rtsp_video_ready(timeout=8.0)
+            published = _wait_capture_publishing(p, log_pos, timeout=30.0 if IS_MAC else 12.0)
+            ready = published and p.poll() is None and mf.poll() is None and _probe_rtsp_video_ready(timeout=15.0)
             if ready and p.poll() is None and mf.poll() is None:
                 if str(st.get("last_encoder") or "") != enc:
                     st["last_encoder"] = enc
@@ -910,14 +910,14 @@ def start_capture(st=None):
                                      cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
                 log.close()
                 CAPTURE_PID.write_text(str(p.pid))
-                published = _wait_capture_publishing(p, log_pos, timeout=10.0)
+                published = _wait_capture_publishing(p, log_pos, timeout=30.0 if IS_MAC else 10.0)
                 if published and p.poll() is None:
                     if not tcp_open(RTSP_PORT):
                         stop_capture(disable_watchdog=False)
                         last_err = f"{enc}: RTSP 转发端口 {RTSP_PORT} 未监听（mediamtx 中间层中断）"
                         device_failed = True
                         break
-                    if not _probe_rtsp_video_ready(timeout=6.0):
+                    if not _probe_rtsp_video_ready(timeout=15.0):
                         stop_capture(disable_watchdog=False)
                         last_err = f"{enc}: 已推送到 MediaMTX 但读不到视频帧（摄像头未真正出画面）"
                         device_failed = True
@@ -1244,7 +1244,7 @@ def list_video_formats(device):
 
 # ---- Linux: V4L2 + PulseAudio ----
 def list_v4l2_formats(node):
-    out = _run_cmd(["v4l2-ctl", "-d", node, "--list-formats-ext"], timeout=15)
+    out = _run_cmd(["v4l2-ctl", "-d", node, "--list-formats-ext"], timeout=45)
     fmts, seen = [], set()
     codec, size = None, None
     codec_map = {"MJPG": "mjpeg", "YUYV": "yuyv422", "YUY2": "yuyv422", "NV12": "nv12", "H264": "h264"}
@@ -1368,7 +1368,7 @@ def list_avfoundation():
         return [], [], meta
 
     meta["ffmpeg_version"] = _ffmpeg_version_line()
-    out = _run_ff(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], timeout=15)
+    out = _run_ff(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], timeout=45)
     meta["raw"] = (out or "")[-1800:]
     cams, auds, section = [], [], None
     default_fmts = [
@@ -1679,7 +1679,11 @@ def render_config(st, exam=None):
     if w > 960:
         dw = 960
         dh = max(2, int(round(h * 960.0 / w)) // 2 * 2)
-    if exam is None:
+    if IS_MAC:
+        # macOS 上 Frigate 整进程重启非常慢（实测 5~8 分钟），固定使用连续保留配置，
+        # 考试起止只通过运行时接口开关录像，不再修改配置触发重启。
+        exam = True
+    elif exam is None:
         exam = session_exam_mode()
     # 考试期间/结束时导出前：连续 3 天保留，保证整场每一秒都在；空闲时只保留人物事件前后 10 秒（3 天）
     zone_block = load_existing_exam_zone_block() or DEFAULT_EXAM_ZONE_BLOCK
@@ -1690,6 +1694,8 @@ def render_config(st, exam=None):
 
 def sync_frigate_config(st, restart=True, idle=False):
     """写 config.yaml -> docker cp 到容器 -> 调 /api/restart"""
+    if IS_MAC:
+        restart = False
     text = render_config(st, exam=False if idle else None)
     changed = True
     if CONFIG_YAML.exists():
@@ -1771,7 +1777,7 @@ def set_frigate_recordings(enabled):
     fr = frigate()
     val = "ON" if enabled else "OFF"
     code, resp = fr.call("PUT", f"/api/camera/{CAMERA}/set/recordings",
-                         {"value": val}, timeout=15)
+                         {"value": val}, timeout=45)
     if code not in (200, 202):
         raise RuntimeError(f"Frigate 返回 {code}: {(resp or '')[:160]}")
     try:
@@ -1850,12 +1856,14 @@ def _wait_camera_ready(timeout=120):
     """等 Frigate 重启后重新出画面（camera_fps >= 1 连续两次）"""
     fr = frigate()
     deadline = time.time() + timeout
+    t_ver = 20 if IS_MAC else 4
+    t_stats = 20 if IS_MAC else 6
     good = 0
     while time.time() < deadline:
         try:
-            code, _ = fr.call("GET", "/api/version", timeout=3)
+            code, _ = fr.call("GET", "/api/version", timeout=t_ver)
             if code == 200:
-                c2, sb = fr.call("GET", "/api/stats", timeout=4)
+                c2, sb = fr.call("GET", "/api/stats", timeout=t_stats)
                 if c2 == 200:
                     cam = json.loads(sb).get("cameras", {}).get(CAMERA, {})
                     if (cam.get("camera_fps") or 0) >= 1:
@@ -1903,7 +1911,7 @@ def start_exam(body=None):
                 mf_ok_alive = True
                 if MF_PID.exists():
                     mf_ok_alive = pid_alive(int(MF_PID.read_text().strip()))
-                cap_ok = mf_ok_alive and tcp_open(RTSP_PORT) and _probe_rtsp_video_ready(timeout=4.0)
+                cap_ok = mf_ok_alive and tcp_open(RTSP_PORT) and _probe_rtsp_video_ready(timeout=15.0)
         except Exception:
             cap_ok = False
         if cap_ok:
@@ -1917,7 +1925,7 @@ def start_exam(body=None):
         if not ok:
             save_session(dict(_IDLE_SESSION))
             return {"ok": False, "error": msg}
-        if not _wait_camera_ready(120):
+        if not _wait_camera_ready(480 if IS_MAC else 120):
             save_session(dict(_IDLE_SESSION))
             try:
                 sync_frigate_config(load_settings(), restart=True)
@@ -1983,7 +1991,7 @@ def resume_interrupted_exam():
         ok, msg = sync_frigate_config(st, restart=True)
         if not ok:
             return {"ok": False, "error": "恢复 Frigate 配置失败：" + msg}
-        if not _wait_camera_ready(90):
+        if not _wait_camera_ready(180 if IS_MAC else 90):
             return {"ok": False, "error": "恢复后等待摄像头画面超时，请检查设备连接"}
         try:
             set_frigate_recordings(True)
@@ -2128,7 +2136,7 @@ def _run_manual_export(name, start, end, dst_dir, internal):
         eid = None
         while time.time() < deadline:
             time.sleep(1.5)
-            c, body = fr.call("GET", "/api/exports", timeout=15)
+            c, body = fr.call("GET", "/api/exports", timeout=45)
             if c != 200:
                 continue
             try:
@@ -2182,9 +2190,46 @@ def _run_manual_export(name, start, end, dst_dir, internal):
                 save_manual_record(rec)
 
 
+def _wait_recordings_indexed(start, end, timeout=120):
+    """等待 Frigate 把本场尾段录像写入数据库后再提交导出。
+    macOS 上 Frigate 负载高时录像落库会延迟，过早请求导出会只拿到已入库的部分片段。"""
+    fr = frigate()
+    deadline = time.time() + timeout
+    need = max(1.0, float(end) - float(start))
+    while time.time() < deadline:
+        try:
+            q = f"/api/{CAMERA}/recordings?after={max(0, int(start) - 3)}&before={int(end) + 5}"
+            code, body = fr.call("GET", q, timeout=25)
+            if code == 200:
+                rows = json.loads(body or "[]")
+                segs = []
+                for x in rows:
+                    a = float(x.get("start_time") or x.get("start") or 0)
+                    b = float(x.get("end_time") or a)
+                    if b > a:
+                        segs.append([a, b])
+                segs.sort()
+                merged = []
+                for a, b in segs:
+                    if merged and a <= merged[-1][1] + 1.5:
+                        merged[-1][1] = max(merged[-1][1], b)
+                    else:
+                        merged.append([a, b])
+                covered = sum(max(0.0, min(b, end) - max(a, start)) for a, b in merged)
+                if (merged and merged[0][0] <= start + 3 and merged[-1][1] >= end - 3
+                        and covered >= need * 0.8):
+                    return True
+        except Exception:
+            pass
+        time.sleep(3)
+    return False
+
+
 def _run_exam_export(name, start, end):
     """后台：等尾段落盘 -> 提交整场导出 -> 等完成并复制 -> 恢复空闲配置"""
     time.sleep(12)
+    if IS_MAC:
+        _wait_recordings_indexed(start, end)
     fr = frigate()
     code, resp = fr.call("POST", f"/api/export/{CAMERA}/start/{start}/end/{end}",
                          {"source": "recordings", "name": name}, timeout=60)
@@ -2211,7 +2256,7 @@ def _finish_exam_export(name):
     while time.time() < deadline:
         time.sleep(3)
         try:
-            code, body = fr.call("GET", "/api/exports", timeout=15)
+            code, body = fr.call("GET", "/api/exports", timeout=45)
             if code == 200:
                 items = json.loads(body or "[]")
                 match = [it for it in items if it.get("name") == name]
@@ -2241,7 +2286,11 @@ def _finish_exam_export(name):
     # 否则刚导出完马上点「导出考生录像」时 Frigate 还在重启，会误报没有考生段。
     try:
         sync_frigate_config(load_settings(), restart=True, idle=True)
-        _wait_camera_ready(90)
+        # macOS 上 Frigate 启动录像很慢（实测约 30 秒）；导出后不能关闭录像，否则下一场
+        # 开始后前 30 秒没有录像，整场导出会因时间范围缺开头而失败。保持连续录像开启。
+        # 且 macOS 下 sync_frigate_config 不会重启 Frigate，无需再等摄像头重新出帧。
+        if not IS_MAC:
+            _wait_camera_ready(90)
     except Exception:
         pass
     with _lock:
@@ -2329,15 +2378,21 @@ def exam_status(include_segments=True):
         # 空闲状态只显示最近 3 天内的上一场
         recent = phase != "idle" or (s.get("end_at") and now - int(s["end_at"]) < 3 * 86400)
         if recent:
-            key = (s.get("start_at"), s.get("end_at"), phase, int(now // 2))
-            if _seg_cache["key"] is not None and _seg_cache["key"][:3] == key[:3] and now - _seg_cache["ts"] < 2:
+            base_key = (s.get("start_at"), s.get("end_at"), phase)
+            same = _seg_cache["key"] is not None and _seg_cache["key"][:3] == base_key
+            # 录制中定期刷新；导出/空闲阶段事件不会再变，直接复用缓存，避免慢机器上
+            # 状态轮询反复打到 Frigate 造成接口排队超时。macOS 上 Frigate 很慢，间隔放宽。
+            ttl = 5 if IS_MAC else 2
+            need_refresh = (not same) or (phase == "recording" and now - _seg_cache["ts"] >= ttl)
+            if not need_refresh:
                 segs = _seg_cache["data"]
             else:
                 try:
                     segs = compute_exam_segments(s)
                 except Exception:
-                    segs = []
-                _seg_cache.update({"key": key, "ts": now, "data": segs})
+                    segs = _seg_cache["data"] if same else []
+                else:
+                    _seg_cache.update({"key": base_key, "ts": now, "data": segs})
     return {
         "phase": phase,
         "active": phase == "recording",
@@ -2387,7 +2442,7 @@ def export_watcher():
         try:
             st = load_settings()
             fr = frigate()
-            code, body = fr.call("GET", "/api/exports", timeout=15)
+            code, body = fr.call("GET", "/api/exports", timeout=45)
             if code == 200:
                 items = json.loads(body) if body.strip() else []
                 state = load_export_state()
@@ -2878,7 +2933,7 @@ def process_batch_item(it):
         eid = None
         while time.time() < deadline:
             time.sleep(1.5)
-            c, body = fr.call("GET", "/api/exports", timeout=15)
+            c, body = fr.call("GET", "/api/exports", timeout=45)
             if c != 200:
                 continue
             ex_items = json.loads(body or "[]")
@@ -3362,7 +3417,7 @@ def overview():
     except Exception:
         pass
     try:
-        fr = Frigate(s["frigate"])
+        fr = frigate()
         code, ver = fr.call("GET", "/api/version", timeout=6)
         if code == 200:
             info["frigate"]["ok"] = True
