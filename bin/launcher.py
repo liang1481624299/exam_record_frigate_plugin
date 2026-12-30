@@ -3,13 +3,14 @@
 """exam_record_frigate_plugin 跨平台启动主程序（Windows / Linux / macOS 通用）
 
 用法：
-    python launcher.py start [--capture]   启动 Frigate 容器 + 控制台服务(8899)，并打开浏览器
+    python launcher.py start [--capture]   自动更新/补齐环境 → 启动 Frigate 容器 + 控制台服务(8899)，并打开浏览器
     python launcher.py stop [--all]        停止采集与控制台服务（--all 同时停 Frigate 容器）
     python launcher.py status              查看运行状态
 
 环境变量：
     FRIGATE_IMAGE       指定 Frigate 镜像（默认自动从本机已有镜像中选择）
     FRIGATE_NO_BROWSER  设为 1 时不自动打开浏览器
+    EXAM_SKIP_UPDATE    设为 1 时跳过启动自动更新检查
 """
 import json
 import os
@@ -208,8 +209,42 @@ def api_post(path, body=None, timeout=30):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def run_auto_update():
+    """启动前自动更新项目（GitHub→Gitee）、确保 Docker 可用并补齐镜像。"""
+    upd = ROOT / "update.py"
+    if not upd.exists():
+        return
+    print("[0/3] 自动更新与环境检查（GitHub / Gitee · Docker）...")
+    r = run([sys.executable, str(upd), "--on-start"], timeout=420)
+    lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]
+    for line in lines[-8:]:
+        print("      " + line)
+
+
+def spawn_image_refresh():
+    """启动后在后台刷新 Frigate 镜像，不阻塞考场机进入考试界面。"""
+    upd = ROOT / "update.py"
+    if not upd.exists():
+        return
+    try:
+        kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL,
+              "cwd": str(ROOT)}
+        if IS_WIN:
+            kw["creationflags"] = CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(upd), "--image-refresh"], **kw)
+    except Exception:
+        pass
+
+
 def cmd_start(args):
     print("== exam_record_frigate_plugin 跨平台启动器 ==")
+    if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
+        try:
+            run_auto_update()
+        except Exception as e:
+            print("[警告] 自动更新检查异常，继续启动:", str(e)[:160])
     r = run(["docker", "info"], timeout=25)
     if r.returncode != 0:
         print("[错误] 无法连接 Docker 服务。请确认 Docker 已启动（Windows: Docker Desktop；Linux: systemctl start docker）。")
@@ -248,6 +283,8 @@ def cmd_start(args):
             print("      [警告] 启动采集失败:", e)
 
     print(f"[3/3] 控制台就绪: {URL}")
+    if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
+        spawn_image_refresh()
     if os.environ.get("FRIGATE_NO_BROWSER") not in ("1", "true", "True"):
         try:
             webbrowser.open(URL)

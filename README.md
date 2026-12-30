@@ -32,12 +32,16 @@
 | 模块 | 说明 |
 | :--- | :--- |
 | **考试控制** | 「开始考试 / 停止考试」控制整场考试；「开始录制 / 停止录制」在考试中手动截取当前 Frigate 录像片段，停止后自动导出到 `exports/manual/` |
-| **状态监听** | 顶部状态区实时显示考试阶段（未开始 / 准备中 / 考试进行中 / 已停止保存中）与 Frigate 实际录像状态（正在录制 / 已停止） |
+| **考前自检向导** | 控制台一键检查本机时间、摄像头、采集进程、mediamtx、Frigate、实时画面、麦克风电平、磁盘、导出目录与 `exam_zone`；支持试录 10 秒并直接回放确认音画；未通过自检开始考试会二次确认 |
+| **状态监听与告警** | 顶部实时显示考试阶段（未开始 / 准备中 / 考试进行中 / 已停止保存中）、Frigate 实际录像状态（正在录制 / 已停止）、大号已录计时，以及磁盘不足、无音轨、录像停止等显著告警 |
+| **异常恢复与防误操作** | 程序异常退出后重启会检测未结束考试，弹窗选择「继续本场录制」或「结束并整理导出」；考试中防休眠/息屏、停止考试与离开页面二次确认、磁盘过低自动停止并导出 |
 | **自动分段** | 考生进入 `exam_zone` 画面出现 person → 开始该考生段，离开 → 结束；间隔 ≤8 秒自动并段，当前在台标「进行中」 |
 | **摄像头与音频** | 自动枚举多摄像头/麦克风可选；H.264 High + yuv420p；AAC 128 kbps 48 kHz；考试中锁定拍摄设置 |
 | **整场导出** | 停止考试自动等待尾段落盘 → 调 Frigate 导出整场 → 复制到 `exports/`；导出期间自动维持 3 天连续保留并恢复空闲配置 |
 | **批量导出与命名** | 上传考序表 CSV → 按考生段逐段导出，自动命名 `考场_YYYYMMDD_场次_序号_班级_学号_姓名_HHMMSS.mp4`，对不上号落 `待定_序号_日期_时间.mp4` |
-| **人工校对与打包** | `exports/manifest.csv` 记录 source / 起止时间 / 时长 / 文件名 / 对号状态 / 音轨；`/review` 页面直接改信息并同步改名；一键打包 ZIP |
+| **人工校对与打包** | `exports/manifest.csv` 记录来源、起止时间、时长、文件名、对号状态、音轨、考试状态、大小与 SHA256；`/review` 支持视频预览、修改起止时间、合并/拆分考生段、标记缺考/补录、改信息同步改名；一键打包 ZIP |
+| **完整性与考试报告** | 导出文件默认只读并计算 SHA256；基于 Frigate 录像片段检测缺段（>15 秒）与覆盖率；`/report` 生成可打印/下载的单页考试报告，并可保存到导出目录 |
+| **自动更新与自补齐** | 启动时自动从 GitHub 拉取最新代码，失败回退 Gitee（可配置）；自动启动 Docker 并检查/补齐 Frigate 镜像，已有镜像后台刷新；考试进行中自动跳过更新 |
 | **容错** | 单线程导出队列、进度与失败重试、服务重启后未完成批次续跑、等待尾段保护、考试配置与 `exam_zone` 跨重启保留 |
 | **账号与考场下发** | **预留功能，默认不启用**：已预留 `/api/account/status|login|logout|exam-info` 与前端卡片；后续接服务端下发操作员、考场、场次与名单 |
 
@@ -85,6 +89,26 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 | Linux | `./启动控制台.sh` | `./停止控制台.sh` | `python3 bin/launcher.py start` |
 | macOS | 双击 `启动控制台.command` | `停止控制台.command` | `python3 bin/launcher.py start` |
 
+启动流程（`bin/launcher.py start`）：
+1. **自动更新检查**（`bin/update.py --on-start`）：本地工作区干净时从 GitHub 拉取最新 `main`，失败自动尝试 Gitee；有未提交修改、考试进行中或存在待恢复考试时自动跳过，绝不覆盖本地修改。
+2. **自动补齐环境**：Docker 未运行时自动启动（Windows Docker Desktop / macOS Docker Desktop / Linux `systemctl start docker`），检查本机 Frigate 镜像，缺失时依次尝试国内镜像源拉取；已有镜像则启动后在后台按间隔刷新。
+3. 启动 Frigate 容器与控制台，打开 `http://127.0.0.1:8899`。启动后的后台镜像刷新不会阻塞进入考试界面。
+
+> Gitee 仓库创建后，在 `data/update.json` 中填写即可启用回退：
+>
+> ```json
+> {
+>   "github_url": "https://github.com/liang1481624299/exam_record_frigate_plugin.git",
+>   "gitee_url": "https://gitee.com/<你的账号>/exam_record_frigate_plugin.git",
+>   "auto_update_git": true,
+>   "auto_start_docker": true,
+>   "auto_pull_image": true,
+>   "image_pull_interval_hours": 24
+> }
+> ```
+>
+> 也可用环境变量 `GITHUB_REPO_URL` / `GITEE_REPO_URL` 覆盖；临时跳过启动更新可设置 `EXAM_SKIP_UPDATE=1`。
+
 常用命令：
 
 ```bash
@@ -99,10 +123,11 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 ### 界面操作
 
 1. 双击启动脚本，浏览器打开 `http://127.0.0.1:8899`。
-2. 顶部四个按钮：**▶ 开始考试 / ■ 停止考试**，以及考试开始后的 **● 开始录制 / ■ 停止录制**。
-3. 考试中整场连续录制，右侧「考生段」自动列出每位考生上下台时间与时长。
-4. 点「停止考试」后等待自动导出完成，成品出现在 `exports/` 与「已保存的录像」。
-5. 需要批量对号时，在「考务与批量导出」上传考序表、扫描手动素材、导出本场或整天，并可进入人工校对页或打包 ZIP。
+2. **考前自检**：在「考前自检向导」点「开始自检」，查看逐项结果；点「试录 10 秒并回放」确认画面与声音正常；有失败项按建议处理后重试。
+3. 顶部四个按钮：**▶ 开始考试 / ■ 停止考试**，以及考试开始后的 **● 开始录制 / ■ 停止录制**；考试中显示大号已录计时和实时告警。
+4. 考生进入考区自动分段；点「停止考试」需二次确认，随后等待自动导出完成，整场成品在 `exports/` 与「已保存的录像」。
+5. 若上次异常退出，启动后会弹出恢复窗口：选「继续本场录制」接续原场次，或「结束并整理导出」收尾已录内容。
+6. 需要批量对号时，在「考务与批量导出」上传考序表、扫描手动素材、导出本场或整天；进入「人工校对页」可预览视频、修改起止时间、合并/拆分分段、标记缺考/补录；在「自动更新与系统状态」或报告卡片可打开 `/report` 打印/下载/保存完整性报告。
 
 ### 已验证平台
 
@@ -124,6 +149,7 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 ├─ bin/                       运行必需程序与工具
 │  ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
 │  ├─ preflight.py            考场机离线预检（目录 / 工具 / Docker / 镜像 / 磁盘 / 设备 / exam_zone）
+│  ├─ update.py               自动更新与环境补齐（GitHub→Gitee / Docker / 镜像）
 │  ├─ smoke_test.py           考试链路自动冒烟（录制→停止→导出→ffprobe 校验）
 │  ├─ make_offline_bundle.py  离线部署包生成
 │  ├─ server/app.py           控制台后端（Python 标准库）
@@ -144,11 +170,19 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| GET | `/api/overview` | 考试阶段、采集、mediamtx、Frigate、磁盘、导出状态汇总 |
+| GET | `/api/overview` | 考试阶段、采集、mediamtx、Frigate、磁盘、导出状态、告警、恢复与更新状态汇总 |
 | GET | `/api/cameras` | 枚举摄像头 / 麦克风 |
 | POST | `/api/apply` | 保存拍摄设置并同步 Frigate 配置 |
-| POST | `/api/exam/start` | 开始考试（考试模式配置 → 启动采集 → 等画面就绪） |
+| POST | `/api/exam/start` | 开始考试（`{"force":true}` 可强制开始未过自检的考试） |
 | POST | `/api/exam/stop` | 停止考试 → 自动导出整场 → 恢复空闲配置 |
+| POST | `/api/exam/resume` / `/api/exam/finish` | 异常中断恢复：继续本场录制 / 结束并整理导出 |
+| GET / POST | `/api/selfcheck` / `/api/selfcheck/run` | 读取 / 执行考前自检 |
+| POST | `/api/selfcheck/test-record` | 试录 10 秒 RTSP 视频，返回 `url` 供页面回放 |
+| GET | `/report` / `/api/report` | 单页可打印完整性报告 / JSON 数据（`/report?download=1` 下载 HTML） |
+| POST | `/api/report/export` | 保存只读考试报告 HTML 到导出目录 |
+| GET / POST | `/api/update/status` / `/api/update/run` | 读取自动更新状态 / 后台执行检查并更新 |
+| GET | `/api/review/media?key=` | 人工校对页视频预览（支持 HTTP Range） |
+| POST | `/api/review/merge` / `/api/review/split` | 合并相邻 Frigate 分段 / 按时间点拆分并重新导出 |
 | POST | `/api/manual_record/start` | 考试中开始手动录制片段 |
 | POST | `/api/manual_record/stop` | 停止手动录制并导出到 `exports/manual/` |
 | GET | `/api/manual_record/status` | 手动录制与 Frigate 当前录像状态 |
@@ -165,6 +199,7 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 | [docs/稳定性验收清单.md](docs/稳定性验收清单.md) | 自动冒烟、60 分钟连续录制与异常场景验收 |
 | [docs/账号与考场信息下发协议.md](docs/账号与考场信息下发协议.md) | 预留账号功能的前后端接口与未来服务端协议 |
 | [docs/操作步骤与命令记录.md](docs/操作步骤与命令记录.md) | 全流程安装、踩坑与修复记录 |
+| [docs/自动更新与异常恢复.md](docs/自动更新与异常恢复.md) | 自动更新（GitHub→Gitee）、环境自补齐、考前自检、断点恢复、考试报告与人工校对说明 |
 | [skills/frigate-exam-recorder/SKILL.md](skills/frigate-exam-recorder/SKILL.md) | 多设备通用 SKILL（自检、摄像头、启动、导出、排查） |
 
 ## 已知限制与后续

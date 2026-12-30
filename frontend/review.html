@@ -22,7 +22,7 @@
     font-family: "Segoe UI Variable Display", "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 1320px; margin: 0 auto; padding: 26px 22px 70px; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 26px 22px 70px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
   .brand-mark { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; color: #fff; flex: 0 0 auto;
@@ -31,28 +31,41 @@
   .brand-mark svg { width: 23px; height: 23px; }
   h1 { font-size: 23px; font-weight: 750; margin: 0; letter-spacing: -.02em; color: #0b1220; }
   .sub { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin-top: 4px; }
+  .head-tools { display: flex; gap: 8px; flex-wrap: wrap; }
   .card { background: rgba(255, 255, 255, .95); border: 1px solid rgba(226, 232, 240, .92); border-radius: 24px; padding: 20px 22px; box-shadow: var(--shadow); }
-  .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .bar .info { font-size: 13px; color: var(--ink-2); font-weight: 550; }
-  .tools { display: flex; gap: 8px; align-items: center; }
+  .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .btn { font: inherit; font-size: 13.5px; font-weight: 650; border: 1px solid transparent; border-radius: 11px; padding: 9px 15px;
     cursor: pointer; background: #eef2f7; color: var(--ink-2); text-decoration: none; display: inline-flex; align-items: center; gap: 7px;
-    transition: background .16s, transform .12s, box-shadow .16s, opacity .16s; }
+    transition: background .16s, transform .12s, box-shadow .16s, opacity .16s; white-space: nowrap; }
   .btn:hover { background: #e2e8f0; transform: translateY(-1px); }
   .btn.primary { background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff; box-shadow: 0 6px 16px rgba(37, 99, 235, .24); }
   .btn.primary:hover { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+  .btn.small { font-size: 12px; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+  .btn.small:hover { background: #f1f5f9; }
   .btn:disabled { opacity: .42; cursor: not-allowed; transform: none; box-shadow: none; }
+  .banner { display: none; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.55; }
+  .banner.show { display: block; }
+  .banner.run { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .banner.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+  .banner.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
   .tablebox { overflow: auto; margin-top: 6px; border: 1px solid var(--line-soft); border-radius: 16px; background: var(--surface); }
-  table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1120px; font-size: 13px; }
-  th, td { padding: 10px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: middle; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1420px; font-size: 13px; }
+  th, td { padding: 10px 9px; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: middle; }
   th { color: var(--muted); font-weight: 700; font-size: 11px; letter-spacing: .04em; white-space: nowrap; position: sticky; top: 0; background: var(--surface-2); z-index: 1; border-bottom: 1px solid var(--line); }
   tr:last-child td { border-bottom: none; }
   tbody tr:hover td { background: #fafcff; }
   td.mono { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink-2); }
-  .fname { font-size: 12px; color: var(--muted); word-break: break-all; max-width: 300px; }
-  input.cell { font: inherit; font-size: 13px; color: var(--ink); border: 1px solid var(--line); background: var(--surface-2); border-radius: 9px; padding: 6px 8px; width: 100%; min-width: 56px; outline: none; transition: border-color .16s, box-shadow .16s, background .16s; }
-  input.cell:focus { border-color: #93c5fd; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); background: #fff; }
-  .w-seq { width: 54px; } .w-cls { width: 112px; } .w-sid { width: 108px; } .w-name { width: 84px; }
+  .fname { font-size: 12px; color: var(--muted); word-break: break-all; max-width: 260px; }
+  input.cell, select.cell { font: inherit; font-size: 12.5px; color: var(--ink); border: 1px solid var(--line); background: var(--surface-2); border-radius: 9px; padding: 6px 7px; width: 100%; min-width: 56px; outline: none; transition: border-color .16s, box-shadow .16s, background .16s; }
+  input.cell:focus, select.cell:focus { border-color: #93c5fd; box-shadow: 0 0 0 4px rgba(59, 130, 246, .12); background: #fff; }
+  .w-seq { width: 50px; } .w-cls { width: 104px; } .w-sid { width: 102px; } .w-name { width: 78px; }
+  .w-time { width: 78px; font-variant-numeric: tabular-nums; text-align: center; padding: 5px 4px; }
+  .time-cell { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .time-cell span { color: var(--faint); font-size: 11px; }
+  .ops { display: flex; gap: 4px; flex-wrap: wrap; max-width: 170px; }
+  .readonly-time { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
   .pill { font-size: 10.5px; font-weight: 650; padding: 3px 8px; border-radius: 999px; white-space: nowrap; display: inline-block; }
   .pill.ok { background: #dcfce7; color: #15803d; }
   .pill.wait { background: #fef3c7; color: #b45309; }
@@ -61,7 +74,14 @@
   .pill.match { background: #eef2f7; color: var(--muted); }
   .pill.match.ok { background: #dcfce7; color: #15803d; }
   .none { color: var(--faint); font-size: 13.5px; padding: 28px 8px; text-align: center; }
-  .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(16px); z-index: 99;
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 8px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .modal { position: fixed; inset: 0; z-index: 200; background: rgba(2, 6, 23, .66); backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center; padding: 18px; }
+  .modal.show { display: flex; }
+  .modal-card { width: min(960px, 100%); background: #fff; border-radius: 20px; padding: 14px; box-shadow: 0 26px 80px rgba(2, 6, 23, .4); }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 2px 4px 10px; font-size: 13.5px; font-weight: 700; }
+  .modal-card video { width: 100%; max-height: 72vh; background: #020617; border-radius: 12px; display: block; }
+  .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(16px); z-index: 299;
     background: rgba(15, 23, 42, .94); color: #fff; padding: 12px 20px; border-radius: 14px; font-size: 13.5px;
     box-shadow: 0 16px 40px rgba(15, 23, 42, .28); opacity: 0; pointer-events: none; transition: opacity .22s, transform .22s; max-width: 86vw; text-align: center; }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
@@ -83,10 +103,13 @@
       </div>
       <div>
         <h1>人工校对</h1>
-        <div class="sub" id="sub">核对每位考生的 序号 / 班级 / 学号 / 姓名，保存后文件名与 manifest.csv 同步更新（已导出的文件也会自动重命名）</div>
+        <div class="sub" id="sub">核对每位考生的 序号 / 班级 / 学号 / 姓名；支持视频预览、修改时间段、合并/拆分考生段、标记缺考与补录。保存后文件名与 manifest.csv 同步更新，时间修改后自动重新导出。</div>
       </div>
     </div>
-    <a class="btn" href="/">← 返回控制台</a>
+    <div class="head-tools">
+      <a class="btn" href="/report" target="_blank" rel="noopener">考试报告</a>
+      <a class="btn" href="/">← 返回控制台</a>
+    </div>
   </header>
 
   <div class="card">
@@ -97,26 +120,45 @@
         <button class="btn primary" id="btn-save" onclick="save()">保存校对</button>
       </div>
     </div>
+    <div class="banner" id="session-banner"></div>
     <div class="tablebox">
       <table>
         <thead>
           <tr>
-            <th>#</th><th>来源</th><th>时间</th><th>时长</th><th>音轨</th>
+            <th>#</th><th>来源</th><th>起止时间（可修改）</th><th>时长</th><th>音轨</th>
+            <th>预览 / 分段操作</th>
             <th>序号</th><th>班级</th><th>学号</th><th>姓名</th>
-            <th>对号状态</th><th>目标文件名</th><th>导出状态</th>
+            <th>考试状态</th><th>对号状态</th><th>目标文件名</th><th>导出状态</th>
           </tr>
         </thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
     <div class="none" id="empty" style="display:none">还没有导出批次；请先在控制台点「导出本场考生录像 / 导出整天」。</div>
+    <div class="hint">
+      提示：修改 Frigate 起止时间或合并/拆分后会重新从 Frigate 导出该段（旧文件自动清理，时间修改后新文件默认只读）。手动录制素材的时间不可修改，但可改考生信息与考试状态。
+    </div>
   </div>
 </div>
+
+<div class="modal" id="preview-modal" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span id="preview-title">视频预览</span>
+      <button class="btn small" onclick="closePreview()">关闭</button>
+    </div>
+    <video id="preview-video" controls playsinline preload="metadata"></video>
+    <div class="hint" id="preview-tip"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 let DATA = null;
+let LOAD_BUSY = false;
+let USER_EDITING = false;
 
 function toast(msg, ms = 2800) {
   const t = $("toast");
@@ -135,6 +177,41 @@ function fmtDur(sec) {
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
+function parseHMS(str, baseTs) {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(str || "").trim());
+  if (!m) return null;
+  const h = Number(m[1]), mi = Number(m[2]), s = Number(m[3] || 0);
+  if (h > 23 || mi > 59 || s > 59) return null;
+  const d = new Date(Number(baseTs) * 1000);
+  d.setHours(h, mi, s, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
+function batchIsBusy(b) {
+  return !!b && (b.status === "queued" || b.status === "running" || b.zip_status === "running");
+}
+
+function renderBanner(b) {
+  const el = $("session-banner");
+  if (!el) return;
+  const session = (DATA && DATA.session) || {};
+  const phase = session.phase || "idle";
+  const busy = batchIsBusy(b);
+  if (busy) {
+    const st = b.status === "queued" ? "排队中" : "导出中";
+    el.className = "banner show run";
+    el.textContent = `当前批次正在${st}（修改时间段/合并/拆分后会重新导出），完成后本页会自动刷新，请稍候…`;
+    return;
+  }
+  if (phase === "recording" || phase === "preparing") {
+    el.className = "banner show warn";
+    el.textContent = "当前控制台正在考试录制中：可以查看/校对，但导出与重新导出建议等考试结束后进行。";
+    return;
+  }
+  el.className = "banner";
+  el.textContent = "";
+}
+
 function render() {
   const b = DATA && DATA.batch;
   if (!b || !b.items || !b.items.length) {
@@ -142,29 +219,59 @@ function render() {
     $("rows").innerHTML = "";
     $("empty").style.display = "block";
     $("btn-save").disabled = true;
+    renderBanner(null);
     return;
   }
   $("empty").style.display = "none";
-  $("btn-save").disabled = false;
+  const busy = batchIsBusy(b);
+  $("btn-save").disabled = busy;
+  renderBanner(b);
   const meta = DATA.meta || {};
-  $("batch-info").textContent = `批次：${b.label || b.id} · 考场 ${meta.room || "未填"} · 场次 ${meta.session || "未填"} · 共 ${b.items.length} 条`;
-  $("rows").innerHTML = b.items.map(it => {
+  const session = DATA.session || {};
+  let phaseTxt = "";
+  if (["preparing", "recording", "exporting"].includes(session.phase || "")) phaseTxt = " · 当前考试：" + ({preparing:"准备中", recording:"录制中", exporting:"导出中"}[session.phase] || session.phase);
+  $("batch-info").textContent = `批次：${b.label || b.id} · 考场 ${meta.room || "未填"} · 场次 ${meta.session || "未填"} · 共 ${b.items.length} 条${phaseTxt}`;
+  $("rows").innerHTML = b.items.map((it, idx) => {
     const f = it.fields || {};
     const stCls = it.status === "done" ? "ok" : it.status === "failed" ? "bad" : it.status === "running" ? "run" : "wait";
     const stTxt = {done: "已导出", failed: "失败", running: "导出中", pending: "等待导出"}[it.status] || it.status;
     const mCls = (it.match === "已对号" || it.match === "人工校对") ? "ok" : "";
     const audio = it.has_audio === true ? "有" : it.has_audio === false ? "无" : "–";
     const err = it.status === "failed" && it.error ? `<div style="color:var(--red);font-size:11px;margin-top:2px">${esc(it.error)}</div>` : "";
-    return `<tr data-key="${esc(it.key)}">
+    const isFrigate = it.source !== "manual";
+    const timeCell = isFrigate
+      ? `<div class="time-cell">
+           <input class="cell w-time" data-t="start" value="${fmtClock(it.start)}" title="开始时间 HH:MM:SS">
+           <span>–</span>
+           <input class="cell w-time" data-t="end" value="${fmtClock(it.end)}" title="结束时间 HH:MM:SS">
+         </div>`
+      : `<span class="readonly-time">${fmtClock(it.start)}–${fmtClock(it.end)}</span>`;
+    const hasFile = it.status === "done" && it.file;
+    const previewBtn = `<button class="btn small" onclick="openPreview('${esc(it.key)}')" ${hasFile ? "" : "disabled title='该段尚未导出或正在重新导出'"}>▶ 预览</button>`;
+    let mergeBtn = "";
+    if (isFrigate) {
+      const nxt = b.items.slice(idx + 1).find(x => x.source !== "manual");
+      mergeBtn = `<button class="btn small" onclick="mergeNext('${esc(it.key)}','${nxt ? esc(nxt.key) : ""}')" ${(!busy && nxt) ? "" : "disabled title='需要后面还有 Frigate 考生段'"}>合并下一段</button>`;
+    }
+    const splitBtn = isFrigate
+      ? `<button class="btn small" onclick="splitItem('${esc(it.key)}')" ${busy ? "disabled" : ""}>拆分</button>`
+      : "";
+    const defaultStatus = it.exam_status || "正常";
+    const statusSel = `<select class="cell exam-status" onchange="markEditing()">
+      ${["正常", "缺考", "补录"].map(x => `<option value="${x}" ${defaultStatus === x ? "selected" : ""}>${x}</option>`).join("")}
+    </select>`;
+    return `<tr data-key="${esc(it.key)}" data-source="${isFrigate ? "frigate" : "manual"}" data-start="${it.start}" data-end="${it.end}" data-index="${it.index}">
       <td class="mono">${it.index}</td>
-      <td>${it.source === "manual" ? "手动" : "Frigate"}</td>
-      <td class="mono">${fmtClock(it.start)}–${fmtClock(it.end)}</td>
+      <td>${isFrigate ? "Frigate" : "手动"}</td>
+      <td>${timeCell}</td>
       <td class="mono">${fmtDur(it.end - it.start)}</td>
       <td>${audio}</td>
-      <td><input class="cell w-seq" data-f="seq" value="${esc(f.seq)}"></td>
-      <td><input class="cell w-cls" data-f="clazz" value="${esc(f.clazz)}"></td>
-      <td><input class="cell w-sid" data-f="student_id" value="${esc(f.student_id)}"></td>
-      <td><input class="cell w-name" data-f="name" value="${esc(f.name)}"></td>
+      <td><div class="ops">${previewBtn}${mergeBtn}${splitBtn}</div></td>
+      <td><input class="cell w-seq" data-f="seq" value="${esc(f.seq)}" oninput="markEditing()"></td>
+      <td><input class="cell w-cls" data-f="clazz" value="${esc(f.clazz)}" oninput="markEditing()"></td>
+      <td><input class="cell w-sid" data-f="student_id" value="${esc(f.student_id)}" oninput="markEditing()"></td>
+      <td><input class="cell w-name" data-f="name" value="${esc(f.name)}" oninput="markEditing()"></td>
+      <td>${statusSel}</td>
       <td><span class="pill match ${mCls}">${esc(it.match || "")}</span></td>
       <td class="fname">${esc(it.final_name || "")}${err}</td>
       <td><span class="pill ${stCls}">${stTxt}</span></td>
@@ -172,36 +279,122 @@ function render() {
   }).join("");
 }
 
-async function load() {
+function markEditing() { USER_EDITING = true; }
+
+async function load(force) {
+  if (LOAD_BUSY) return;
+  if (!force && USER_EDITING && !batchIsBusy(DATA && DATA.batch)) return;
+  LOAD_BUSY = true;
   try {
     const res = await fetch("/api/review");
     DATA = await res.json();
-    render();
+    if (!USER_EDITING || batchIsBusy(DATA.batch)) { USER_EDITING = false; render(); }
+    else renderBanner(DATA.batch);
   } catch (e) { toast("加载失败：" + e, 5000); }
+  LOAD_BUSY = false;
 }
 
 async function save() {
   if (!DATA || !DATA.batch) return;
   const items = [];
+  let bad = null;
   document.querySelectorAll("#rows tr").forEach(tr => {
     const item = {key: tr.dataset.key};
-    tr.querySelectorAll("input.cell").forEach(inp => { item[inp.dataset.f] = inp.value.trim(); });
+    tr.querySelectorAll("input.cell[data-f]").forEach(inp => { item[inp.dataset.f] = inp.value.trim(); });
+    const sel = tr.querySelector("select.exam-status");
+    if (sel) item.exam_status = sel.value;
+    if (tr.dataset.source === "frigate") {
+      const sInp = tr.querySelector('input[data-t="start"]');
+      const eInp = tr.querySelector('input[data-t="end"]');
+      const origStart = Number(tr.dataset.start);
+      const s = parseHMS(sInp.value, origStart);
+      let e = parseHMS(eInp.value, Number(tr.dataset.end));
+      if (s === null || e === null) {
+        bad = `第 ${tr.dataset.index} 条时间格式不对，请填 HH:MM:SS（例如 09:30:05）`;
+        return;
+      }
+      if (e <= s) e += 86400;
+      item.start = s;
+      item.end = e;
+    }
     items.push(item);
   });
+  if (bad) { toast(bad, 5000); return; }
   $("btn-save").disabled = true;
   try {
     const res = await fetch("/api/review", {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({items})
     });
     const r = await res.json();
-    if (r.ok) { toast("校对已保存，文件名与 manifest.csv 已同步", 3500); await load(); }
-    else toast("保存失败：" + (r.error || ""), 6000);
+    if (r.ok) {
+      USER_EDITING = false;
+      toast(r.message || "校对已保存，文件名与 manifest.csv 已同步", 4000);
+      await load(true);
+    } else toast("保存失败：" + (r.error || ""), 6000);
   } catch (e) { toast("保存失败：" + e, 6000); }
   $("btn-save").disabled = false;
 }
 
-load();
-setInterval(() => { if (document.activeElement && document.activeElement.tagName === "INPUT") return; load(); }, 5000);
+function findItem(key) {
+  const b = DATA && DATA.batch;
+  return b && b.items ? b.items.find(x => x.key === key) : null;
+}
+
+function openPreview(key) {
+  const it = findItem(key);
+  if (!it) return;
+  $("preview-title").textContent = `#${it.index} · ${it.final_name || it.key} · ${fmtClock(it.start)}–${fmtClock(it.end)}`;
+  $("preview-tip").textContent = it.status === "done" ? "正在预览已导出的成片（只读文件）" : "该段尚未导出完成，暂时不能预览";
+  const v = $("preview-video");
+  v.src = "/api/review/media?key=" + encodeURIComponent(key) + "&t=" + Date.now();
+  $("preview-modal").classList.add("show");
+  v.play().catch(() => {});
+}
+
+function closePreview() {
+  const v = $("preview-video");
+  try { v.pause(); } catch (e) {}
+  v.removeAttribute("src");
+  v.load();
+  $("preview-modal").classList.remove("show");
+}
+
+async function mergeNext(key, nextKey) {
+  if (!nextKey) { toast("后面没有可合并的 Frigate 考生段"); return; }
+  const a = findItem(key), b = findItem(nextKey);
+  const label = `${a && a.final_name || key} 与 ${b && b.final_name || nextKey}`;
+  if (!confirm(`将合并两个相邻分段：\n${label}\n合并后以两段最小开始时间和最大结束时间重新导出一个视频，原来的两个视频会被新文件替换。继续？`)) return;
+  try {
+    const res = await fetch("/api/review/merge", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key, next_key: nextKey})
+    });
+    const r = await res.json();
+    if (r.ok) { toast("已合并并开始重新导出", 4000); USER_EDITING = false; await load(true); setTimeout(() => load(true), 1800); }
+    else toast("合并失败：" + (r.error || ""), 6000);
+  } catch (e) { toast("合并失败：" + e, 6000); }
+}
+
+async function splitItem(key) {
+  const it = findItem(key);
+  if (!it) return;
+  const mid = Math.floor((Number(it.start) + Number(it.end)) / 2);
+  const input = prompt(`把第 ${it.index} 段（${fmtClock(it.start)}–${fmtClock(it.end)}）拆成两段。\n请输入拆分时间点（HH:MM:SS，需在起止时间之间）：`, fmtClock(mid));
+  if (input === null) return;
+  const at = parseHMS(input, it.start);
+  if (at === null) { toast("时间格式不对，请填 HH:MM:SS", 4500); return; }
+  if (!(at > Number(it.start) + 1 && at < Number(it.end) - 1)) { toast("拆分时间必须位于该段起止时间之间", 4500); return; }
+  try {
+    const res = await fetch("/api/review/split", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key, at})
+    });
+    const r = await res.json();
+    if (r.ok) { toast("已拆分为两段并开始重新导出", 4000); USER_EDITING = false; await load(true); setTimeout(() => load(true), 1800); }
+    else toast("拆分失败：" + (r.error || ""), 6000);
+  } catch (e) { toast("拆分失败：" + e, 6000); }
+}
+
+load(true);
+setInterval(() => load(false), 4000);
 </script>
 </body>
 </html>

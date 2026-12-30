@@ -9,6 +9,8 @@ Frigate 考试录像控制台 - 后端服务（仅用 Python 标准库，Windows
 """
 import base64
 import csv
+import hashlib
+import html
 import io
 import json
 import os
@@ -17,6 +19,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -112,6 +115,10 @@ BATCH_FILE = DATA_DIR / "batch.json"
 MANUAL_FILE = DATA_DIR / "manual_assets.json"
 MANUAL_REC_FILE = DATA_DIR / "manual_record.json"
 MANIFEST_RECORDS = DATA_DIR / "manifest_records.json"
+UPDATE_STATUS_FILE = DATA_DIR / "update_status.json"
+SELFCHECK_DIR = DATA_DIR / "selfcheck"
+SELFCHECK_FILE = SELFCHECK_DIR / "test.mp4"
+SELFCHECK_RESULT = SELFCHECK_DIR / "result.json"
 CAPTURE_LOG = DATA_DIR / "capture.log"
 MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
 CAPTURE_PID = DATA_DIR / "capture.pid"
@@ -135,6 +142,8 @@ DEFAULT_SETTINGS = {
     "exam_room": "",
     "exam_session": "",
     "manual_dir": "",
+    "operator_name": "",
+    "low_disk_gb": 2.0,
     "frigate": {
         "url": "https://localhost:8971",
         "username": "admin",
@@ -977,6 +986,8 @@ def sync_frigate_config(st, restart=True):
 _IDLE_SESSION = {
     "active": False, "phase": "idle", "start_at": None, "end_at": None,
     "export_name": None, "export_status": None, "export_error": None,
+    "needs_recovery": False, "interrupted_at": None, "stop_reason": None,
+    "auto_stopped": False, "forced_start": False, "resumed_at": None,
 }
 
 
@@ -1026,10 +1037,13 @@ def _wait_camera_ready(timeout=120):
     return False
 
 
-def start_exam():
+def start_exam(body=None):
     """开始考试：切到考试模式（连续保留）→ 启动采集 → 重启 Frigate 并等画面就绪 → 记开始时间"""
+    body = body or {}
     with _lock:
         cur = load_session()
+        if cur.get("needs_recovery"):
+            return {"ok": False, "error": "检测到上次考试异常中断，请先在恢复提示中选择「继续本场录制」或「结束并整理导出」"}
         if cur.get("phase") in ("preparing", "recording", "exporting"):
             if cur.get("phase") == "exporting":
                 return {"ok": False, "error": "上一场考试录像正在整理导出，请稍候"}
@@ -1039,7 +1053,12 @@ def start_exam():
             return {"ok": False, "error": "请先在设置里选择摄像头"}
         last_export = cur.get("export_name")
         sess = dict(_IDLE_SESSION)
-        sess.update({"active": True, "phase": "preparing"})
+        sc = load_selfcheck_result()
+        sess.update({"active": True, "phase": "preparing",
+                     "forced_start": bool(body.get("force")),
+                     "selfcheck_passed": bool(sc and sc.get("passed")),
+                     "selfcheck_at": sc.get("checked_at") if sc else None,
+                     "previous_export_name": last_export})
         save_session(sess)
         if load_manual_record().get("state") != "recording":
             save_manual_record(dict(_IDLE_MANUAL))
@@ -1064,7 +1083,7 @@ def start_exam():
         return {"ok": True, "session": sess}
 
 
-def stop_exam():
+def stop_exam(reason=None, auto=False):
     """停止考试：记结束时间 → 让 Frigate 导出整场录像 → 导出完成后恢复空闲配置"""
     with _lock:
         s = load_session()
@@ -1079,7 +1098,9 @@ def stop_exam():
         if load_manual_record().get("state") == "recording":
             _finalize_manual_locked(now)
         s.update({"active": False, "phase": "exporting", "end_at": now,
-                  "export_name": name, "export_status": "pending", "export_error": None})
+                  "export_name": name, "export_status": "pending", "export_error": None,
+                  "needs_recovery": False, "auto_stopped": bool(auto),
+                  "stop_reason": reason})
         save_session(s)
         try:
             record_session_history(s)
@@ -1087,6 +1108,53 @@ def stop_exam():
             pass
         # 导出放到后台：先等 12 秒让最后一段 10 秒录像写完落盘，否则会缺结尾几秒
         threading.Thread(target=_run_exam_export, args=(name, start, now), daemon=True).start()
+        return {"ok": True, "session": s}
+
+
+def resume_interrupted_exam():
+    """恢复异常中断的考试：保留原开始时间，重新拉起采集/Frigate 并继续录制。"""
+    with _lock:
+        s = load_session()
+        if not s.get("needs_recovery") or s.get("phase") != "recording":
+            return {"ok": False, "error": "没有需要恢复的考试"}
+        st = load_settings()
+        ok, msg = start_capture(st)
+        if not ok:
+            return {"ok": False, "error": "恢复采集失败：" + msg}
+        ok, msg = sync_frigate_config(st, restart=True)
+        if not ok:
+            return {"ok": False, "error": "恢复 Frigate 配置失败：" + msg}
+        if not _wait_camera_ready(90):
+            return {"ok": False, "error": "恢复后等待摄像头画面超时，请检查设备连接"}
+        now = int(time.time())
+        s.update({"needs_recovery": False, "interrupted_at": s.get("interrupted_at"),
+                  "resumed_at": now, "resume_count": int(s.get("resume_count") or 0) + 1})
+        save_session(s)
+        return {"ok": True, "session": s}
+
+
+def finish_interrupted_exam():
+    """立即结束异常中断的考试并整理导出（中断期间无法补录，会记录在考试报告中）。"""
+    with _lock:
+        s = load_session()
+        if not s.get("needs_recovery"):
+            return {"ok": False, "error": "没有需要处理的异常考试"}
+        phase = s.get("phase")
+        if phase == "recording":
+            s["needs_recovery"] = False
+            save_session(s)
+            return stop_exam(reason="上次考试异常中断，已立即结束并整理导出", auto=False)
+        if phase == "exporting" and s.get("export_name") and s.get("start_at") and s.get("end_at"):
+            name = s["export_name"]
+            start, end = int(s["start_at"]), int(s["end_at"])
+            s["needs_recovery"] = False
+            s["export_status"] = "pending"
+            s["export_error"] = None
+            save_session(s)
+            threading.Thread(target=_run_exam_export, args=(name, start, end), daemon=True).start()
+            return {"ok": True, "session": s, "message": "已重新提交整场导出"}
+        s["needs_recovery"] = False
+        save_session(s)
         return {"ok": True, "session": s}
 
 
@@ -1217,6 +1285,7 @@ def _run_manual_export(name, start, end, dst_dir, internal):
         if dst.exists():
             dst = out_dir / f"{name}_{start}.mp4"
         shutil.copy2(src, dst)
+        mark_readonly(dst)
         if eid:
             try:
                 fr.call("DELETE", f"/api/exports/{eid}", timeout=10)
@@ -1232,6 +1301,7 @@ def _run_manual_export(name, start, end, dst_dir, internal):
                     "dir": str(out_dir),
                     "duration_sec": round(info.get("duration") or (end - start), 1),
                     "size_mb": round(dst.stat().st_size / 1048576, 1),
+                    "sha256": sha256_file(dst),
                     "error": None,
                     "updated": time.time(),
                 })
@@ -1407,6 +1477,12 @@ def exam_status(include_segments=True):
         "export_name": s.get("export_name"),
         "export_status": s.get("export_status"),
         "export_error": s.get("export_error"),
+        "needs_recovery": bool(s.get("needs_recovery")),
+        "interrupted_at": s.get("interrupted_at"),
+        "resumed_at": s.get("resumed_at"),
+        "stop_reason": s.get("stop_reason"),
+        "auto_stopped": bool(s.get("auto_stopped")),
+        "forced_start": bool(s.get("forced_start")),
     }
 
 
@@ -1457,9 +1533,12 @@ def export_watcher():
                     if dst.exists():
                         dst = dst_dir / f"{safe}_{eid}.mp4"
                     shutil.copy2(src, dst)
+                    mark_readonly(dst)
                     with _export_state_lock:
                         state = load_export_state()
-                        state["copied"][eid] = {"file": str(dst), "at": time.time(), "name": name}
+                        state["copied"][eid] = {"file": str(dst), "at": time.time(), "name": name,
+                                                "sha256": sha256_file(dst),
+                                                "size_mb": round(dst.stat().st_size / 1048576, 2)}
                         save_export_state(state)
         except Exception:
             pass
@@ -1474,8 +1553,47 @@ def sanitize_name(s):
     return re.sub(r'[\\/:*?"<>|\r\n\t]+', "", str(s or "")).strip()
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fp:
+            for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def mark_readonly(path):
+    try:
+        p = Path(path)
+        if p.exists() and p.is_file():
+            os.chmod(p, stat.S_IREAD if IS_WIN else (stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH))
+    except Exception:
+        pass
+
+
+def make_writable(path):
+    try:
+        p = Path(path)
+        if p.exists() and p.is_file():
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+    except Exception:
+        pass
+
+
+def remove_file_safe(path):
+    try:
+        p = Path(path)
+        if p.exists() and p.is_file():
+            make_writable(p)
+            p.unlink()
+    except Exception:
+        pass
+
+
 def ffprobe_info(path):
-    out = {"duration": 0.0, "has_audio": False}
+    out = {"duration": 0.0, "has_audio": False, "has_video": False}
     try:
         p = subprocess.run([str(FFPROBE), "-v", "error", "-print_format", "json",
                             "-show_format", "-show_streams", str(path)],
@@ -1484,6 +1602,7 @@ def ffprobe_info(path):
         out["duration"] = float((d.get("format") or {}).get("duration") or 0)
         streams = d.get("streams") or []
         out["has_audio"] = any(s.get("codec_type") == "audio" for s in streams)
+        out["has_video"] = any(s.get("codec_type") == "video" for s in streams)
     except Exception:
         pass
     return out
@@ -1672,13 +1791,15 @@ def rebuild_manifest_csv():
     with open(p, "w", encoding="utf-8-sig", newline="") as fp:
         w = csv.writer(fp)
         w.writerow(["批次", "source", "原事件id", "起止时间", "时长(秒)", "文件名", "对号状态",
-                    "是否有音轨", "序号", "班级", "学号", "姓名", "考场", "日期", "场次"])
+                    "是否有音轨", "序号", "班级", "学号", "姓名", "考场", "日期", "场次",
+                    "文件大小(MB)", "考试状态", "SHA256"])
         for r in rows:
             w.writerow([r.get("batch", ""), r.get("source", ""), r.get("event_id", ""),
                         r.get("time_range", ""), r.get("duration", ""), r.get("filename", ""),
                         r.get("match", ""), r.get("has_audio", ""), r.get("seq", ""),
                         r.get("clazz", ""), r.get("student_id", ""), r.get("name", ""),
-                        r.get("room", ""), r.get("date", ""), r.get("session", "")])
+                        r.get("room", ""), r.get("date", ""), r.get("session", ""),
+                        r.get("file_size_mb", ""), r.get("exam_status", ""), r.get("sha256", "")])
 
 
 def update_manifest_for_item(it, batch):
@@ -1687,6 +1808,16 @@ def update_manifest_for_item(it, batch):
     dt_s = datetime.fromtimestamp(int(it["start"])).strftime("%Y-%m-%d %H:%M:%S")
     dt_e = datetime.fromtimestamp(int(it["end"])).strftime("%Y-%m-%d %H:%M:%S")
     f = it.get("fields") or {}
+    fp = Path(it.get("file") or "")
+    sha = it.get("sha256") or ""
+    if not sha and fp.exists():
+        sha = sha256_file(fp)
+        it["sha256"] = sha
+    if fp.exists():
+        try:
+            it["file_size_mb"] = round(fp.stat().st_size / 1048576, 2)
+        except Exception:
+            pass
     recs[it["key"]] = {
         "batch": batch.get("label", ""),
         "source": it.get("source", ""),
@@ -1700,6 +1831,9 @@ def update_manifest_for_item(it, batch):
         "seq": f.get("seq", ""), "clazz": f.get("clazz", ""),
         "student_id": f.get("student_id", ""), "name": f.get("name", ""),
         "room": meta.get("room", ""), "date": dt_s[:10], "session": meta.get("session", ""),
+        "file_size_mb": it.get("file_size_mb", ""),
+        "exam_status": it.get("exam_status") or ("补录" if it.get("source") == "manual" else "正常"),
+        "sha256": sha,
     }
     save_manifest_records(recs)
     rebuild_manifest_csv()
@@ -1804,6 +1938,9 @@ def batch_create(body):
             it["status"] = "pending"
             it["error"] = None
             it["file"] = None
+            it["sha256"] = None
+            it["file_size_mb"] = None
+            it["exam_status"] = "补录" if it["source"] == "manual" else "正常"
             if it["source"] == "frigate":
                 it["has_audio"] = None
             items.append(it)
@@ -1887,9 +2024,19 @@ def process_batch_item(it):
     it["file"] = str(dst)
     it["final_name"] = dst.name
     try:
-        it["file_size_mb"] = round(dst.stat().st_size / 1048576, 1)
+        it["file_size_mb"] = round(dst.stat().st_size / 1048576, 2)
     except Exception:
         it["file_size_mb"] = None
+    it["sha256"] = sha256_file(dst)
+    mark_readonly(dst)
+    old = it.get("old_file")
+    if old and Path(old).exists() and Path(old) != dst:
+        remove_file_safe(old)
+        it["old_file"] = None
+    for old_path in list(it.get("old_files") or []):
+        if old_path and Path(old_path).exists() and Path(old_path) != dst:
+            remove_file_safe(old_path)
+    it["old_files"] = []
 
 
 def batch_worker():
@@ -2010,16 +2157,31 @@ def _do_batch_zip(batch_id):
             save_batch(b2)
 
 
+def _review_busy(b):
+    return bool(b and b.get("status") in ("queued", "running"))
+
+
+def _reindex_batch(b):
+    items = [it for it in b.get("items", []) if not it.get("removed")]
+    items.sort(key=lambda x: (int(x.get("start") or 0), 0 if x.get("source") == "frigate" else 1))
+    for i, it in enumerate(items, 1):
+        it["index"] = i
+    b["items"] = items
+
+
 def review_save(body):
     incoming = body.get("items") or []
     with _lock:
         b = load_batch()
         if not b:
             return {"ok": False, "error": "没有可校对的导出批次"}
+        if _review_busy(b):
+            return {"ok": False, "error": "导出进行中，请等当前批次完成后再校对"}
         dst_dir = Path(load_settings().get("export_dir") or EXPORTS_DIR)
         dst_dir.mkdir(parents=True, exist_ok=True)
         by_key = {it["key"]: it for it in b["items"]}
         meta = exam_meta()
+        requeued = False
         for row in incoming:
             it = by_key.get(row.get("key"))
             if not it:
@@ -2028,27 +2190,169 @@ def review_save(body):
             for k in ("seq", "clazz", "student_id", "name"):
                 if k in row:
                     f[k] = str(row.get(k) or "").strip()
+            if "exam_status" in row:
+                es = str(row.get("exam_status") or "").strip()
+                if es in ("正常", "缺考", "补录"):
+                    it["exam_status"] = es
+            # Frigate 分段支持修改起止时间（秒级时间戳）；修改后需要重新从 Frigate 导出
+            time_changed = False
+            if it.get("source") == "frigate" and row.get("start") is not None and row.get("end") is not None:
+                try:
+                    ns, ne = int(row.get("start")), int(row.get("end"))
+                    if ne > ns + 1 and (ns != int(it.get("start") or 0) or ne != int(it.get("end") or 0)):
+                        if it.get("file") and Path(it["file"]).exists():
+                            it["old_file"] = it["file"]
+                        it["start"] = ns
+                        it["end"] = ne
+                        it["duration"] = ne - ns
+                        it["has_audio"] = None
+                        it["sha256"] = None
+                        it["file"] = None
+                        it["status"] = "pending"
+                        it["error"] = None
+                        time_changed = True
+                        requeued = True
+                except Exception:
+                    pass
             has_any = bool(f.get("name") or f.get("student_id") or f.get("seq"))
             it["match"] = "人工校对" if has_any else "待定"
             new_name = build_item_filename(it, meta)
             old_file = Path(it["file"]) if it.get("file") else None
             new_file = dst_dir / new_name
-            if old_file and old_file.exists() and old_file.name != new_name:
+            if not time_changed and old_file and old_file.exists() and old_file.name != new_name:
                 if new_file.exists():
                     new_file = dst_dir / (Path(new_name).stem + "_" + str(it.get("start", "")) + new_file.suffix)
                 try:
+                    make_writable(old_file)
+                    if new_file.exists():
+                        remove_file_safe(new_file)
                     old_file.rename(new_file)
+                    mark_readonly(new_file)
                     it["file"] = str(new_file)
                     it["final_name"] = new_file.name
-                except Exception:
+                except Exception as e:
                     it["final_name"] = new_name
+                    it["rename_error"] = str(e)[:200]
             else:
                 it["final_name"] = new_name
             if it.get("status") == "done":
                 update_manifest_for_item(it, b)
+        if requeued:
+            b["status"] = "queued"
+            b["error"] = None
+            save_batch(b)
+            start_batch_worker()
+            return {"ok": True, "batch": b, "requeued": True,
+                    "message": "已保存校对，修改了时间段的条目正在重新导出"}
         save_batch(b)
         rebuild_manifest_csv()
-        return {"ok": True, "batch": b}
+        return {"ok": True, "batch": b, "requeued": False}
+
+
+def review_merge(body):
+    """合并相邻两个 Frigate 分段：当前段吸收下一段时间范围，下一段移除。"""
+    key, next_key = body.get("key"), body.get("next_key")
+    with _lock:
+        b = load_batch()
+        if not b:
+            return {"ok": False, "error": "没有可校对的导出批次"}
+        if _review_busy(b):
+            return {"ok": False, "error": "导出进行中，请稍候"}
+        items = b["items"]
+        idx = next((i for i, it in enumerate(items) if it.get("key") == key), None)
+        nidx = next((i for i, it in enumerate(items) if it.get("key") == next_key), None)
+        if idx is None or nidx is None or idx == nidx:
+            return {"ok": False, "error": "找不到要合并的相邻分段"}
+        cur, nxt = items[idx], items[nidx]
+        if cur.get("source") != "frigate" or nxt.get("source") != "frigate":
+            return {"ok": False, "error": "只能合并两个 Frigate 考生段"}
+        if int(nxt.get("start") or 0) < int(cur.get("start") or 0):
+            cur, nxt = nxt, cur
+        olds = [x for x in (cur.get("file"), nxt.get("file")) if x and Path(x).exists()]
+        cur["old_files"] = list(set((cur.get("old_files") or []) + olds))
+        cur["start"] = min(int(cur["start"]), int(nxt["start"]))
+        cur["end"] = max(int(cur["end"]), int(nxt["end"]))
+        cur["duration"] = cur["end"] - cur["start"]
+        cur["has_audio"] = None
+        cur["sha256"] = None
+        cur["file"] = None
+        cur["status"] = "pending"
+        cur["error"] = None
+        cur["merged_from"] = (cur.get("merged_from") or []) + [nxt.get("key")]
+        recs = load_manifest_records()
+        recs.pop(nxt.get("key"), None)
+        save_manifest_records(recs)
+        items.remove(nxt)
+        _reindex_batch(b)
+        meta = exam_meta()
+        cur["final_name"] = build_item_filename(cur, meta)
+        b["status"] = "queued"
+        b["error"] = None
+        save_batch(b)
+        start_batch_worker()
+        return {"ok": True, "batch": b, "requeued": True}
+
+
+def review_split(body):
+    """在指定时间点把一个 Frigate 考生段拆成两段（两段都会重新导出）。"""
+    key = body.get("key")
+    try:
+        at = int(body.get("at"))
+    except Exception:
+        return {"ok": False, "error": "拆分时间无效"}
+    with _lock:
+        b = load_batch()
+        if not b:
+            return {"ok": False, "error": "没有可校对的导出批次"}
+        if _review_busy(b):
+            return {"ok": False, "error": "导出进行中，请稍候"}
+        items = b["items"]
+        idx = next((i for i, it in enumerate(items) if it.get("key") == key), None)
+        if idx is None:
+            return {"ok": False, "error": "找不到要拆分的分段"}
+        cur = items[idx]
+        if cur.get("source") != "frigate":
+            return {"ok": False, "error": "只能拆分 Frigate 考生段"}
+        start, end = int(cur.get("start") or 0), int(cur.get("end") or 0)
+        if not (start + 1 < at < end - 1):
+            return {"ok": False, "error": "拆分时间必须位于该段起止时间之间"}
+        old_end = end
+        old_file = cur.get("file")
+        cur["old_files"] = list(set((cur.get("old_files") or []) + ([old_file] if old_file and Path(old_file).exists() else [])))
+        cur["end"] = at
+        cur["duration"] = at - start
+        cur["file"] = None
+        cur["has_audio"] = None
+        cur["sha256"] = None
+        cur["status"] = "pending"
+        cur["error"] = None
+        new_it = json.loads(json.dumps(cur, ensure_ascii=False))
+        new_it["key"] = f"{key}-split-{int(time.time() * 1000) % 100000000}"
+        new_it["start"] = at
+        new_it["end"] = old_end
+        new_it["duration"] = old_end - at
+        new_it["event_ids"] = ""
+        new_it["old_file"] = None
+        new_it["old_files"] = []
+        new_it["file"] = None
+        new_it["sha256"] = None
+        new_it["status"] = "pending"
+        new_it["error"] = None
+        new_it["match"] = "待定"
+        new_it["exam_status"] = "正常"
+        f = new_it.get("fields") or {}
+        new_it["fields"] = {"seq": "", "clazz": f.get("clazz", ""), "student_id": "", "name": ""}
+        new_it["merged_from"] = []
+        items.insert(idx + 1, new_it)
+        _reindex_batch(b)
+        meta = exam_meta()
+        cur["final_name"] = build_item_filename(cur, meta)
+        new_it["final_name"] = build_item_filename(new_it, meta)
+        b["status"] = "queued"
+        b["error"] = None
+        save_batch(b)
+        start_batch_worker()
+        return {"ok": True, "batch": b, "requeued": True}
 
 
 # ---------------------------------------------------------------- overview
@@ -2063,7 +2367,8 @@ def frigate_recording_state(fr_ok=False, camera_fps=None):
     if cached is not None and now - _rec_state_cache["ts"] < 1.5:
         return dict(cached)
     res = {"state": "unknown", "active": False, "frigate_active": False,
-           "last_segment_end": None, "last_segment_age": None, "checked_at": now}
+           "last_segment_end": None, "last_segment_age": None, "checked_at": now,
+           "audio_ok": None}
     sess = load_session()
     phase = sess.get("phase") or "idle"
     if not fr_ok:
@@ -2085,6 +2390,9 @@ def frigate_recording_state(fr_ok=False, camera_fps=None):
                 age = max(0.0, round(now - last, 1)) if last else None
                 res["last_segment_end"] = last
                 res["last_segment_age"] = age
+                latest = sorted(segs, key=lambda x: float(x.get("start_time") or 0))[-1] if segs else None
+                if latest and isinstance(latest.get("has_audio"), bool):
+                    res["audio_ok"] = latest.get("has_audio")
                 fps_ok = camera_fps is not None and camera_fps > 0
                 frigate_active = bool(fps_ok and last and (now - last) <= 18)
                 res["frigate_active"] = frigate_active
@@ -2191,7 +2499,690 @@ def overview():
         info["recording"] = frigate_recording_state(info["frigate"].get("ok"), cam_fps)
     except Exception as e:
         info["recording"] = {"state": "unknown", "active": False, "error": str(e)}
+    info["thresholds"] = {"low_disk_gb": float(s.get("low_disk_gb", 2.0) or 2.0)}
+    try:
+        info["alerts"] = compute_alerts(info)
+    except Exception as e:
+        info["alerts"] = []
+    try:
+        info["update"] = update_status_view()
+    except Exception:
+        info["update"] = {"available": False}
+    info["recovery"] = {
+        "needed": bool((info.get("exam") or {}).get("needs_recovery")),
+        "phase": (info.get("exam") or {}).get("phase"),
+        "start_at": (info.get("exam") or {}).get("start_at"),
+        "interrupted_at": (info.get("exam") or {}).get("interrupted_at"),
+    }
     return info
+
+
+# ---------------------------------------------------------------- 考前自检 / 试录
+_selfcheck_lock = threading.Lock()
+_selfcheck_running = False
+
+
+def load_selfcheck_result():
+    if SELFCHECK_RESULT.exists():
+        try:
+            return json.loads(SELFCHECK_RESULT.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def save_selfcheck_result(r):
+    SELFCHECK_DIR.mkdir(parents=True, exist_ok=True)
+    SELFCHECK_RESULT.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def selfcheck_zone_info():
+    if not CONFIG_YAML.exists():
+        return "warn", "未找到 data/config/config.yaml", "首次启动或开始考试后会生成配置"
+    try:
+        text = CONFIG_YAML.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"(?ms)^\s+exam_zone:\s*\n(.*?)(?=^\s{0,4}\S|\Z)", text)
+        if not m:
+            return "warn", "配置中未找到 exam_zone", "请确认 Frigate 配置包含 exam_zone"
+        cm = re.search(r"coordinates:\s*[\"']?([0-9,.\s]+)[\"']?", m.group(1))
+        if not cm:
+            return "warn", "未读到 exam_zone 坐标", "请在 Frigate 界面检查考区配置"
+        coord = cm.group(1).strip()
+        if coord.replace(" ", "") == "0,0,1,0,1,1,0,1":
+            return "warn", "当前考区为默认整幅画面", "考前建议在 Frigate 界面按实际舞台画好考区框（重写配置会自动保留）"
+        return "pass", f"已保存自定义考区坐标: {coord}", ""
+    except Exception as e:
+        return "warn", "读取考区配置失败", str(e)[:160]
+
+
+def measure_audio_level():
+    """从当前 RTSP 流采样 1.2 秒，返回平均/最大音量（dB）。"""
+    if not _bin_exists(FFMPEG):
+        return {"ok": False, "error": "找不到 ffmpeg"}
+    if not tcp_open(RTSP_PORT):
+        return {"ok": False, "error": "RTSP 未监听"}
+    try:
+        cmd = [str(FFMPEG), "-hide_banner", "-nostdin", "-rtsp_transport", "tcp",
+               "-i", RTSP_URL, "-t", "1.2", "-vn", "-af", "volumedetect", "-f", "null", "-"]
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=12, creationflags=CREATE_NO_WINDOW)
+        text = (p.stderr or "") + (p.stdout or "")
+        mean = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", text)
+        peak = re.search(r"max_volume:\s*(-?[0-9.]+)\s*dB", text)
+        if not mean:
+            return {"ok": False, "error": "未检测到音轨或无法读取音量"}
+        return {"ok": True, "mean_db": float(mean.group(1)),
+                "max_db": float(peak.group(1)) if peak else None}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:160]}
+
+
+def run_selfcheck():
+    """考前自检：确保采集/Rtsp/Frigate 可用，并返回逐项检查结果（不改变考试状态）。"""
+    global _selfcheck_running
+    if session_exam_mode() or load_session().get("needs_recovery"):
+        return {"ok": False, "error": "考试进行中或存在待恢复考试，暂不能运行考前自检"}
+    if not _selfcheck_lock.acquire(blocking=False):
+        return {"ok": False, "error": "自检正在运行，请稍候"}
+    _selfcheck_running = True
+    checks = []
+    audio_metrics = None
+
+    def add(cid, level, title, detail, advice=""):
+        checks.append({"id": cid, "level": level, "title": title, "detail": detail, "advice": advice})
+
+    try:
+        st = load_settings()
+        add("time", "pass", "本机时间", datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z"),
+            "如系统时间不准，请在系统设置中校准")
+        if not st.get("video_device"):
+            add("camera_setting", "fail", "摄像头设置", "尚未选择摄像头", "在上方「摄像头」选择后点重新识别/应用")
+        else:
+            add("camera_setting", "pass", "摄像头设置",
+                f"{st.get('video_device')} · {st.get('width')}x{st.get('height')}@{st.get('fps')} · {st.get('bitrate_mbps')}Mbps")
+        # 确保采集进程和配置可用
+        cap_pid_ok = False
+        try:
+            if CAPTURE_PID.exists():
+                cap_pid_ok = pid_alive(int(CAPTURE_PID.read_text().strip()))
+        except Exception:
+            pass
+        cap_msg = ""
+        if st.get("video_device"):
+            if not cap_pid_ok:
+                ok, cap_msg = start_capture(st)
+                cap_pid_ok = ok
+            else:
+                cap_msg = "采集进程运行中"
+            # 如果 Frigate 配置缺失或与当前设置不一致，同步一次（会重启 Frigate）
+            try:
+                old_cfg = CONFIG_YAML.read_text(encoding="utf-8") if CONFIG_YAML.exists() else ""
+                new_cfg = render_config(st)
+                if old_cfg != new_cfg:
+                    okc, cm = sync_frigate_config(st, restart=True)
+                    if not okc:
+                        add("frigate_config", "fail", "Frigate 配置同步", cm, "检查 Docker 与 Frigate 容器状态")
+            except Exception as e:
+                add("frigate_config", "warn", "Frigate 配置同步", str(e)[:160], "")
+        if cap_pid_ok:
+            add("capture", "pass", "采集进程", cap_msg or "运行中")
+        else:
+            add("capture", "fail", "采集进程", cap_msg or "采集程序未运行",
+                "检查摄像头是否被其他程序占用，或查看 data/capture.log")
+        mt_ok = tcp_open(RTSP_PORT)
+        add("mediamtx", "pass" if mt_ok else "fail", "RTSP 转发 (mediamtx)",
+            f"端口 {RTSP_PORT} 正常" if mt_ok else f"端口 {RTSP_PORT} 未监听",
+            "" if mt_ok else "重新启动控制台或检查 mediamtx 是否可执行")
+        fr = frigate()
+        ver_ok = False
+        try:
+            code, ver = fr.call("GET", "/api/version", timeout=6)
+            if code == 200:
+                ver_ok = True
+                add("frigate", "pass", "Frigate 服务", "版本 " + ver.strip().strip('"'))
+            else:
+                add("frigate", "fail", "Frigate 服务", f"返回 {code}", "检查 Docker 与 Frigate 容器")
+        except Exception as e:
+            add("frigate", "fail", "Frigate 服务", str(e)[:160], "检查 Docker 与 Frigate 容器")
+        cam_fps = None
+        if ver_ok and cap_pid_ok and mt_ok:
+            _wait_camera_ready(12)
+            try:
+                c2, sb = fr.call("GET", "/api/stats", timeout=8)
+                if c2 == 200:
+                    stats = json.loads(sb or "{}")
+                    cam_fps = (stats.get("cameras", {}).get(CAMERA, {}).get("camera_fps"))
+            except Exception:
+                pass
+        if cam_fps is not None and cam_fps >= 1:
+            add("preview", "pass", "摄像头画面", f"画面正常，约 {cam_fps} fps")
+        else:
+            add("preview", "fail", "摄像头画面", "未收到有效画面" if cap_pid_ok else "采集未启动",
+                "检查 USB 摄像头连接、分辨率和是否被占用")
+        # 麦克风电平
+        if not st.get("audio_enabled"):
+            add("audio", "warn", "麦克风电平", "当前关闭了录音", "如需录音请在拍摄设置中开启并选择麦克风")
+        elif not ver_ok or not cap_pid_ok:
+            add("audio", "fail", "麦克风电平", "无法采样（采集或 RTSP 未就绪）", "先解决采集/RTSP 问题")
+        else:
+            al = measure_audio_level()
+            if al.get("ok"):
+                audio_metrics = {"mean_db": al.get("mean_db"), "max_db": al.get("max_db")}
+            if not al.get("ok"):
+                add("audio", "fail", "麦克风电平", al.get("error") or "未检测到音频", "检查麦克风选择、线缆和系统输入音量")
+            else:
+                mean_db, max_db = al.get("mean_db"), al.get("max_db")
+                txt = f"平均 {mean_db} dB" + (f" · 峰值 {max_db} dB" if max_db is not None else "")
+                if max_db is not None and max_db > -45:
+                    add("audio", "pass", "麦克风电平", "检测到声音：" + txt)
+                else:
+                    add("audio", "warn", "麦克风电平", "音量偏低：" + txt, "请在考前对着麦克风说话确认电平变化")
+        # 磁盘
+        try:
+            du = shutil.disk_usage(str(MEDIA_DIR if MEDIA_DIR.exists() else PROJECT_ROOT))
+            free_gb = du.free / (1024 ** 3)
+            low = float(st.get("low_disk_gb", 2.0) or 2.0)
+            if free_gb < max(low, 5):
+                add("disk", "fail", "磁盘空间", f"剩余 {free_gb:.1f} GB，低于安全阈值", "清理磁盘或更换更大磁盘/导出目录")
+            elif free_gb < 10:
+                add("disk", "warn", "磁盘空间", f"剩余 {free_gb:.1f} GB，建议清出 10 GB 以上", "")
+            else:
+                add("disk", "pass", "磁盘空间", f"剩余 {free_gb:.1f} GB")
+        except Exception as e:
+            add("disk", "warn", "磁盘空间", str(e)[:120], "")
+        # 导出目录写权限
+        try:
+            dst = Path(st.get("export_dir") or EXPORTS_DIR)
+            dst.mkdir(parents=True, exist_ok=True)
+            probe = dst / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            add("export_dir", "pass", "导出目录", str(dst))
+        except Exception as e:
+            add("export_dir", "fail", "导出目录", f"不可写: {str(e)[:120]}", "在设置里更换导出文件夹路径")
+        zl, zt, za = selfcheck_zone_info()
+        add("zone", zl, "考区 exam_zone", zt, za)
+        passed = not any(c["level"] == "fail" for c in checks)
+        res = {"ok": True, "passed": passed, "checked_at": time.time(),
+               "checked_at_text": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+               "checks": checks,
+               "audio_level": audio_metrics,
+               "levels": {"pass": sum(1 for c in checks if c["level"] == "pass"),
+                          "warn": sum(1 for c in checks if c["level"] == "warn"),
+                          "fail": sum(1 for c in checks if c["level"] == "fail")}}
+        old = load_selfcheck_result()
+        if old.get("test"):
+            res["test"] = old["test"]
+        save_selfcheck_result(res)
+        return res
+    finally:
+        _selfcheck_running = False
+        try:
+            _selfcheck_lock.release()
+        except Exception:
+            pass
+
+
+def record_selfcheck_video(seconds=10):
+    """试录 10 秒 RTSP 画面并 ffprobe 校验，供考前自检回放。"""
+    if session_exam_mode() or load_session().get("needs_recovery"):
+        return {"ok": False, "error": "考试进行中或存在待恢复考试，暂不能试录"}
+    st = load_settings()
+    if not st.get("video_device"):
+        return {"ok": False, "error": "请先选择摄像头"}
+    if not _selfcheck_lock.acquire(blocking=False):
+        return {"ok": False, "error": "自检或试录正在运行，请稍候"}
+    try:
+        SELFCHECK_DIR.mkdir(parents=True, exist_ok=True)
+        if not tcp_open(RTSP_PORT):
+            ensure_mediamtx()
+        cap_ok = False
+        try:
+            if CAPTURE_PID.exists():
+                cap_ok = pid_alive(int(CAPTURE_PID.read_text().strip()))
+        except Exception:
+            pass
+        if not cap_ok:
+            ok, msg = start_capture(st)
+            if not ok:
+                return {"ok": False, "error": "启动采集失败: " + msg}
+        if not _wait_camera_ready(20):
+            return {"ok": False, "error": "等待摄像头画面超时，无法试录"}
+        try:
+            SELFCHECK_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+        common = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+                  "-rtsp_transport", "tcp", "-i", RTSP_URL, "-t", str(int(seconds))]
+        attempts = [
+            common + ["-c", "copy", "-movflags", "+faststart", str(SELFCHECK_FILE)],
+            common + ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                      "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(SELFCHECK_FILE)],
+        ]
+        last_err = ""
+        ok_run = False
+        for cmd in attempts:
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   timeout=int(seconds) + 25, creationflags=CREATE_NO_WINDOW)
+                last_err = (p.stderr or p.stdout or "")[-300:]
+                if p.returncode == 0 and SELFCHECK_FILE.exists() and SELFCHECK_FILE.stat().st_size > 1000:
+                    ok_run = True
+                    break
+            except Exception as e:
+                last_err = str(e)
+        if not ok_run:
+            return {"ok": False, "error": "试录失败: " + (last_err or "未知错误")}
+        info = ffprobe_info(SELFCHECK_FILE)
+        dur = float(info.get("duration") or 0)
+        test = {"ok": dur >= max(3, seconds * 0.6) and bool(info.get("has_video")),
+                "duration": round(dur, 2), "has_video": bool(info.get("has_video")),
+                "has_audio": bool(info.get("has_audio")),
+                "size_mb": round(SELFCHECK_FILE.stat().st_size / 1048576, 2),
+                "tested_at": time.time(),
+                "tested_at_text": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "url": f"/api/selfcheck/video?t={int(time.time())}"}
+        if not test["ok"]:
+            test["error"] = f"试录时长或视频流异常（{dur:.1f}s, video={info.get('has_video')}）"
+        old = load_selfcheck_result()
+        old["test"] = test
+        save_selfcheck_result(old)
+        return test
+    finally:
+        try:
+            _selfcheck_lock.release()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 考试报告 / 录像缺段检测
+def session_recording_gaps(start, end):
+    start, end = int(start), int(end)
+    out = {"ok": False, "intervals": [], "gaps": [], "coverage_pct": None, "error": None}
+    try:
+        fr = frigate()
+        q = f"/api/{CAMERA}/recordings?after={max(0, start - 3)}&before={end + 5}"
+        code, body = fr.call("GET", q, timeout=12)
+        if code != 200:
+            out["error"] = f"Frigate 返回 {code}"
+            return out
+        segs = json.loads(body or "[]")
+        intervals = []
+        for x in segs:
+            try:
+                a = float(x.get("start_time") or x.get("start") or 0)
+                b = float(x.get("end_time") or x.get("start_time") or a)
+            except Exception:
+                continue
+            a = max(a, start)
+            b = min(b, end)
+            if b > a:
+                intervals.append([a, b])
+        intervals.sort()
+        merged = []
+        for a, b in intervals:
+            if merged and a <= merged[-1][1] + 1.5:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        gaps = []
+        cursor = start
+        for a, b in merged:
+            if a - cursor > 15:
+                gaps.append({"start": int(cursor), "end": int(a), "duration": int(a - cursor)})
+            cursor = max(cursor, b)
+        if end - cursor > 25:
+            gaps.append({"start": int(cursor), "end": int(end), "duration": int(end - cursor)})
+        total = max(1, end - start)
+        covered = sum(max(0.0, b - a) for a, b in merged)
+        out.update({"ok": True, "intervals": merged, "gaps": gaps,
+                    "coverage_pct": round(min(100.0, covered / total * 100), 1)})
+    except Exception as e:
+        out["error"] = str(e)[:200]
+    return out
+
+
+def build_report_data():
+    s = load_session()
+    b = load_batch()
+    meta = exam_meta()
+    settings = load_settings()
+    acc = load_account() if ACCOUNT_FEATURE_ENABLED else {}
+    operator = (acc.get("operator") or {}).get("display_name") or (acc.get("operator") or {}).get("username") \
+        or settings.get("operator_name") or "本地操作员"
+    items = []
+    if b:
+        for it in b.get("items", []):
+            fp = Path(it.get("file") or "")
+            exists = bool(it.get("file") and fp.exists())
+            sha = it.get("sha256") or ""
+            size_mb = it.get("file_size_mb")
+            if exists and not sha:
+                sha = sha256_file(fp)
+                it["sha256"] = sha
+            if exists and size_mb is None:
+                try:
+                    size_mb = round(fp.stat().st_size / 1048576, 2)
+                except Exception:
+                    pass
+            f = it.get("fields") or {}
+            items.append({
+                "index": it.get("index"), "key": it.get("key"), "source": it.get("source"),
+                "start": it.get("start"), "end": it.get("end"),
+                "time_range": f"{datetime.fromtimestamp(int(it['start'])).strftime('%Y-%m-%d %H:%M:%S')} – "
+                              f"{datetime.fromtimestamp(int(it['end'])).strftime('%H:%M:%S')}" if it.get("start") and it.get("end") else "",
+                "duration": it.get("duration"), "has_audio": it.get("has_audio"),
+                "fields": f, "match": it.get("match"), "exam_status": it.get("exam_status") or "正常",
+                "final_name": it.get("final_name"), "file": it.get("file"), "exists": exists,
+                "status": it.get("status"), "error": it.get("error"),
+                "file_size_mb": size_mb, "sha256": sha,
+            })
+    start, end = s.get("start_at"), s.get("end_at")
+    gap_info = session_recording_gaps(start, end) if (start and end and not s.get("needs_recovery")) else \
+        {"ok": False, "gaps": [], "coverage_pct": None, "error": "考试尚未结束或存在待恢复状态"}
+    issues = []
+    if s.get("needs_recovery"):
+        issues.append({"level": "bad", "text": "上次考试异常中断，尚未选择继续或结束处理"})
+    if s.get("stop_reason"):
+        issues.append({"level": "warn", "text": "结束/停止说明：" + str(s.get("stop_reason"))})
+    if s.get("resumed_at"):
+        issues.append({"level": "warn", "text": f"考试曾在异常中断后恢复录制（中断时间 {datetime.fromtimestamp(int(s['interrupted_at'])).strftime('%H:%M:%S') if s.get('interrupted_at') else '未知'}，恢复 {datetime.fromtimestamp(int(s['resumed_at'])).strftime('%H:%M:%S')}），中断期间无录像"})
+    if s.get("forced_start"):
+        issues.append({"level": "warn", "text": "本场考试在自检未通过/未完成的情况下被强制开始"})
+    if s.get("export_status") == "failed" and s.get("export_error"):
+        issues.append({"level": "bad", "text": "整场录像导出失败：" + str(s.get("export_error"))})
+    if gap_info.get("error") and start and end and not s.get("needs_recovery"):
+        issues.append({"level": "warn", "text": "录像时间轴检查失败：" + str(gap_info.get("error"))})
+    for g in gap_info.get("gaps") or []:
+        issues.append({"level": "bad", "text": f"录像存在缺段：{datetime.fromtimestamp(g['start']).strftime('%H:%M:%S')}–{datetime.fromtimestamp(g['end']).strftime('%H:%M:%S')}（{g['duration']} 秒）"})
+    if b:
+        for it in items:
+            if it["status"] == "failed":
+                issues.append({"level": "bad", "text": f"第 {it['index']} 段导出失败：{it.get('error') or '未知错误'}"})
+            elif it["status"] == "done" and not it["exists"]:
+                issues.append({"level": "bad", "text": f"第 {it['index']} 段文件缺失：{it.get('final_name')}"})
+            if it["status"] == "done" and it.get("has_audio") is False and settings.get("audio_enabled"):
+                issues.append({"level": "warn", "text": f"第 {it['index']} 段无音轨：{it.get('final_name')}"})
+    done = sum(1 for x in items if x["status"] == "done")
+    failed = sum(1 for x in items if x["status"] == "failed")
+    no_audio = sum(1 for x in items if x["status"] == "done" and x.get("has_audio") is False)
+    overall_ok = (not any(x["level"] == "bad" for x in issues)) and (not s.get("needs_recovery"))
+    return {
+        "generated_at": time.time(),
+        "generated_at_text": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "room": meta.get("room"), "exam_session": meta.get("session"), "operator": operator,
+        "session": s, "batch": b, "items": items, "gap_info": gap_info,
+        "issues": issues, "overall_ok": overall_ok,
+        "stats": {"total": len(items), "done": done, "failed": failed, "no_audio": no_audio},
+    }
+
+
+def report_html(download=False):
+    d = build_report_data()
+    esc = lambda x: html.escape(str(x if x is not None else ""))
+    s = d["session"]
+    b = d["batch"]
+    def fmt_ts(ts):
+        try:
+            return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return "-"
+    overall = "通过" if d["overall_ok"] else "存在异常"
+    overall_cls = "ok" if d["overall_ok"] else "bad"
+    issues_html = "".join(
+        f'<li class="{esc(x["level"])}">{esc(x["text"])}</li>' for x in d["issues"]
+    ) or '<li class="ok">未发现异常</li>'
+    full_files = []
+    try:
+        dst = Path(load_settings().get("export_dir") or EXPORTS_DIR)
+        if s.get("export_name") and dst.exists():
+            for f in dst.iterdir():
+                if f.is_file() and s.get("export_name") in f.name:
+                    full_files.append(f)
+    except Exception:
+        pass
+    full_rows = "".join(
+        f"<tr><td>整场录像</td><td>{esc(f.name)}</td><td>{round(f.stat().st_size/1048576, 2)}</td>"
+        f"<td>-</td><td><code>{esc(sha256_file(f))}</code></td><td>已保存</td></tr>"
+        for f in full_files
+    )
+    item_rows = "".join(
+        f"<tr><td>{esc(it['index'])}</td><td>{'手动' if it['source']=='manual' else 'Frigate'}</td>"
+        f"<td>{esc(it['time_range'])}</td><td>{esc(it['duration'])}</td><td>{'有' if it['has_audio'] else '无'}</td>"
+        f"<td>{esc((it['fields'] or {}).get('seq',''))} / {esc((it['fields'] or {}).get('name',''))}</td>"
+        f"<td>{esc(it['match'])}</td><td>{esc(it['exam_status'])}</td><td>{esc(it['status'])}</td>"
+        f"<td>{esc(it['final_name'])}{'<br><small class=bad>' + esc(it['error']) + '</small>' if it['error'] else ''}</td>"
+        f"<td>{esc(it['file_size_mb'] or '')}</td><td class='sha'>{esc(it['sha256'] or '未生成')}</td></tr>"
+        for it in d["items"]
+    )
+    gaps_html = ""
+    if d.get("gap_info", {}).get("gaps"):
+        gaps_html = "<p class='bad'>发现录像缺段：" + "、".join(
+            f"{fmt_ts(g['start'])[-8:]}–{fmt_ts(g['end'])[-8:]}（{g['duration']} 秒）"
+            for g in d["gap_info"]["gaps"]) + "</p>"
+    elif d.get("gap_info", {}).get("coverage_pct") is not None:
+        gaps_html = f"<p class='ok'>时间轴覆盖 {d['gap_info']['coverage_pct']}%，未发现超过 15 秒的录像缺段。</p>"
+    css = """
+    *{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#0f172a;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:13px;line-height:1.55}
+    .wrap{max-width:1180px;margin:0 auto;padding:24px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:20px 22px;margin-bottom:14px;box-shadow:0 8px 24px rgba(15,23,42,.05)}
+    h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px;color:#334155}.sub{color:#64748b;font-size:12px}
+    .banner{border-radius:14px;padding:12px 15px;margin-bottom:14px;font-weight:700}.banner.ok{background:#dcfce7;color:#166534}.banner.bad{background:#ffe4e6;color:#9f1239}
+    .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}.kv{background:#f8fafc;border:1px solid #eef2f7;border-radius:12px;padding:10px 12px}.kv b{display:block;font-size:11px;color:#64748b;font-weight:600}.kv span{font-size:14px;font-weight:700}
+    table{width:100%;border-collapse:collapse;font-size:11.5px}th,td{padding:7px 6px;border-bottom:1px solid #eef2f7;text-align:left;vertical-align:top}th{color:#64748b;font-size:10.5px;background:#f8fafc;white-space:nowrap}
+    code,.sha{font-family:ui-monospace,Consolas,monospace;font-size:10px;word-break:break-all}.bad{color:#be123c}.ok{color:#15803d}.warn{color:#b45309}
+    ul{margin:8px 0 0;padding-left:20px}li{margin:3px 0}.tools{display:flex;gap:8px;margin-bottom:14px}.btn{display:inline-block;text-decoration:none;border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:10px;padding:8px 13px;font-weight:650;cursor:pointer}.btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+    @media print{body{background:#fff}.wrap{max-width:none;padding:0}.card{box-shadow:none;border:0;padding:0 0 10px;break-inside:avoid}.tools{display:none}table{font-size:10px}th,td{padding:3px 4px}}
+    @media(max-width:720px){.grid{grid-template-columns:1fr 1fr}.wrap{padding:12px}}
+    """
+    body = f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>考试录像完整性报告</title><style>{css}</style></head><body><div class="wrap">
+    <div class="tools"><button class="btn primary" onclick="window.print()">打印 / 导出 PDF</button><a class="btn" href="/report?download=1">下载 HTML</a><a class="btn" href="/">返回控制台</a><a class="btn" href="/review">人工校对页</a></div>
+    <div class="card"><h1>考试录像完整性报告</h1><div class="sub">生成时间 {esc(d['generated_at_text'])} · 本报告由本地录像系统自动生成</div>
+      <div class="banner {overall_cls}">完整性结论：{overall} · 导出 {d['stats']['done']}/{d['stats']['total']} · 失败 {d['stats']['failed']} · 无音轨 {d['stats']['no_audio']}</div>
+      <div class="grid">
+        <div class="kv"><b>考场</b><span>{esc(d['room'] or '未填写')}</span></div>
+        <div class="kv"><b>场次</b><span>{esc(d['exam_session'] or '未填写')}</span></div>
+        <div class="kv"><b>操作员</b><span>{esc(d['operator'])}</span></div>
+        <div class="kv"><b>录制时长</b><span>{esc((s.get('end_at') or 0) - (s.get('start_at') or 0) if s.get('start_at') and s.get('end_at') else '-')} 秒</span></div>
+        <div class="kv"><b>考试开始</b><span>{esc(fmt_ts(s.get('start_at')))}</span></div>
+        <div class="kv"><b>考试结束</b><span>{esc(fmt_ts(s.get('end_at')))}</span></div>
+        <div class="kv"><b>整场导出</b><span>{esc(s.get('export_status') or '-')}</span></div>
+        <div class="kv"><b>导出批次</b><span>{esc(b.get('label') if b else '无')}</span></div>
+      </div>
+      <h2 style="margin-top:16px">异常与提示</h2><ul>{issues_html}</ul>{gaps_html}
+    </div>
+    <div class="card"><h2>整场录像文件</h2><table><thead><tr><th>类型</th><th>文件名</th><th>大小(MB)</th><th>时长(秒)</th><th>SHA256</th><th>状态</th></tr></thead><tbody>{full_rows or '<tr><td colspan="6" class="warn">未找到整场录像文件</td></tr>'}</tbody></table></div>
+    <div class="card"><h2>考生段与手动素材</h2><table><thead><tr><th>#</th><th>来源</th><th>起止时间</th><th>时长</th><th>音轨</th><th>序号/姓名</th><th>对号</th><th>考试状态</th><th>导出</th><th>文件名</th><th>MB</th><th>SHA256</th></tr></thead><tbody>{item_rows or '<tr><td colspan="12" class="warn">还没有导出批次</td></tr>'}</tbody></table></div>
+    <div class="card"><h2>校验说明</h2><div class="sub">SHA256 用于核对导出文件是否被修改；导出文件默认只读。时间轴缺段检测阈值为 15 秒，检测基于 Frigate 录像片段记录。如对分段起止时间或考生信息有疑问，请到「人工校对页」修改并重新导出后再打印本报告。</div></div>
+    </div></body></html>"""
+    return body, d
+
+
+# ---------------------------------------------------------------- 告警 / 恢复 / 防休眠 / 低磁盘保护
+def load_update_status():
+    if UPDATE_STATUS_FILE.exists():
+        try:
+            return json.loads(UPDATE_STATUS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"available": False, "message": "尚未运行自动更新检查"}
+
+
+def compute_alerts(o):
+    alerts = []
+    s = load_settings()
+    st = o.get("settings") or s
+    exam = o.get("exam") or {}
+    phase = exam.get("phase") or "idle"
+    disk = o.get("disk") or {}
+    fr = o.get("frigate") or {}
+    rec = o.get("recording") or {}
+    low = float(st.get("low_disk_gb", 2.0) or 2.0)
+
+    def add(level, code, title, detail=""):
+        alerts.append({"level": level, "code": code, "title": title, "detail": detail})
+
+    if exam.get("needs_recovery"):
+        add("bad", "recovery", "上次考试异常中断，等待处理",
+            "请选择「继续本场录制」或「立即结束并整理导出」")
+    free_gb = disk.get("free_gb")
+    if free_gb is not None:
+        if free_gb < low:
+            add("bad", "disk_low", f"磁盘仅剩 {free_gb} GB",
+                f"低于自动收尾阈值 {low} GB，考试中会自动停止并导出")
+        elif free_gb < 5:
+            add("bad", "disk", f"磁盘空间不足：剩余 {free_gb} GB", "请立即清理磁盘或更换导出目录")
+        elif free_gb < 10:
+            add("warn", "disk", f"磁盘剩余 {free_gb} GB", "建议清出 10 GB 以上空间")
+    if phase in ("preparing", "recording"):
+        if not (o.get("capture") or {}).get("running"):
+            add("bad", "capture", "采集程序已停止", "摄像头没有在向录像系统推流")
+        if not (o.get("mediamtx") or {}).get("listening"):
+            add("bad", "mediamtx", "RTSP 转发服务未监听", "请检查 mediamtx")
+        if not fr.get("ok"):
+            add("bad", "frigate", "Frigate 未连接", str(fr.get("error") or "录像检测服务离线"))
+        cam = fr.get("camera") or {}
+        if fr.get("ok") and not (cam.get("camera_fps") or 0) > 0:
+            add("bad", "preview", "摄像头无画面", "画面帧率为 0，请检查摄像头连接或占用")
+        if phase == "recording" and rec.get("state") == "stopped":
+            add("bad", "recording", "Frigate 录像已停止", "考试进行中但没有新的录像片段写入")
+        if phase == "recording" and st.get("audio_enabled") and rec.get("audio_ok") is False:
+            add("bad", "audio", "最近录像片段没有音轨", "请检查麦克风连接与输入电平")
+    elif phase == "exporting":
+        add("warn", "exporting", "整场录像正在导出", "请勿关闭控制台，等待导出完成")
+    elif fr and not fr.get("ok") and fr.get("error"):
+        add("warn", "frigate", "Frigate 离线", "开始考试前请先启动控制台/检查 Docker")
+    return alerts
+
+
+def detect_interrupted_session_on_boot():
+    s = load_session()
+    phase = s.get("phase")
+    if phase == "preparing":
+        save_session(dict(_IDLE_SESSION, stop_reason="上次考试尚未开始即中断，已复位"))
+    elif phase == "recording" and s.get("start_at"):
+        s["needs_recovery"] = True
+        s["interrupted_at"] = int(time.time())
+        save_session(s)
+    elif phase == "exporting" and s.get("export_name"):
+        # 如果崩溃前导出文件已经落盘，直接收尾；否则标记为待恢复并允许重新提交导出
+        try:
+            dst = Path(load_settings().get("export_dir") or EXPORTS_DIR)
+            if dst.exists() and any(s["export_name"] in f.name for f in dst.iterdir() if f.is_file()):
+                s.update({"phase": "idle", "active": False, "export_status": "done", "needs_recovery": False})
+                save_session(s)
+                return
+        except Exception:
+            pass
+        s["needs_recovery"] = True
+        s["interrupted_at"] = int(time.time())
+        save_session(s)
+
+
+_sleep_proc = None
+
+
+def sleep_guard_thread():
+    """考试期间阻止系统休眠/息屏；Windows 用 SetThreadExecutionState，macOS 用 caffeinate。"""
+    global _sleep_proc
+    if IS_WIN:
+        try:
+            import ctypes
+            ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
+        except Exception:
+            ES_CONTINUOUS = ES_SYSTEM_REQUIRED = ES_DISPLAY_REQUIRED = None
+    while True:
+        try:
+            phase = load_session().get("phase")
+            active = phase in ("preparing", "recording") or load_manual_record().get("state") == "recording"
+            if IS_WIN and ES_CONTINUOUS is not None:
+                flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if active else 0)
+                ctypes.windll.kernel32.SetThreadExecutionState(flags)
+            elif IS_MAC:
+                if active and (_sleep_proc is None or _sleep_proc.poll() is not None):
+                    _sleep_proc = subprocess.Popen(["caffeinate", "-dimsu"],
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif not active and _sleep_proc is not None and _sleep_proc.poll() is None:
+                    _sleep_proc.terminate()
+                    _sleep_proc = None
+            elif active:
+                try:
+                    subprocess.run(["xset", "s", "reset"], capture_output=True, timeout=3)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        time.sleep(15)
+
+
+def disk_guard_thread():
+    """考试录制中磁盘过低时自动结束并导出，避免录到一半磁盘写满。"""
+    while True:
+        try:
+            s = load_session()
+            if s.get("phase") == "recording" and not s.get("needs_recovery"):
+                st = load_settings()
+                low = float(st.get("low_disk_gb", 2.0) or 2.0)
+                du = shutil.disk_usage(str(MEDIA_DIR if MEDIA_DIR.exists() else PROJECT_ROOT))
+                free_gb = du.free / (1024 ** 3)
+                if free_gb < low:
+                    res = stop_exam(reason=f"磁盘剩余 {free_gb:.2f} GB，低于阈值 {low} GB，已自动结束考试并导出", auto=True)
+                    if res.get("ok"):
+                        try:
+                            (DATA_DIR / "auto_stop_notice.txt").write_text(
+                                f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} 磁盘剩余 {free_gb:.2f} GB，低于阈值 {low} GB，已自动结束考试并导出\n",
+                                encoding="utf-8")
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        time.sleep(8)
+
+
+def run_update_background():
+    if session_exam_mode() or load_session().get("needs_recovery"):
+        return {"ok": False, "error": "考试进行中或存在待恢复考试，暂不能更新项目"}
+    try:
+        log = open(DATA_DIR / "update.log", "ab")
+        kw = {"stdout": log, "stderr": log, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
+        if IS_WIN:
+            kw["creationflags"] = CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(ROOT / "update.py"), "--on-start", "--manual"], **kw)
+        log.close()
+        return {"ok": True, "message": "已开始检查更新，完成后刷新此页面查看状态"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def find_review_item(key):
+    b = load_batch() or {}
+    for it in b.get("items", []):
+        if it.get("key") == key:
+            return it
+    return None
+
+
+def export_report_file():
+    body, d = report_html()
+    dst_dir = Path(load_settings().get("export_dir") or EXPORTS_DIR)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    label = "_".join(x for x in (d.get("room") or "考场", d.get("exam_session") or "场次",
+                                 datetime.now().strftime("%Y%m%d-%H%M%S")) if x)
+    p = dst_dir / ("考试报告_" + sanitize_name(label) + ".html")
+    p.write_text(body, encoding="utf-8")
+    try:
+        os.chmod(p, stat.S_IREAD if IS_WIN else 0o444)
+    except Exception:
+        pass
+    return {"ok": True, "file": str(p), "name": p.name,
+            "overall_ok": d["overall_ok"], "stats": d["stats"], "issues": len(d["issues"])}
+
+
+def update_status_view():
+    d = load_update_status()
+    d["running"] = False
+    return d
 
 
 # ---------------------------------------------------------------- misc
@@ -2231,6 +3222,56 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False))
 
+    def _send_file(self, path, ctype="application/octet-stream", download_name=None):
+        p = Path(path)
+        if not p.exists() or not p.is_file():
+            self._send(404, "not found", "text/plain; charset=utf-8")
+            return
+        size = p.stat().st_size
+        start, end = 0, size - 1
+        status = 200
+        rng = self.headers.get("Range") or ""
+        m = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+        if m and size > 0:
+            a, b = m.group(1), m.group(2)
+            if a == "" and b:
+                start = max(0, size - int(b))
+                end = size - 1
+            else:
+                start = int(a or 0)
+                end = int(b) if b else size - 1
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            status = 206
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        length = end - start + 1 if size else 0
+        self.send_header("Content-Length", str(length))
+        if download_name:
+            from urllib.parse import quote
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(download_name)}")
+        self.end_headers()
+        try:
+            with open(p, "rb") as fp:
+                fp.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fp.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except Exception:
+            pass
+
     def _body(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -2262,6 +3303,49 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, bytes(data), "image/jpeg")
                 else:
                     self._send(204, b"", "image/jpeg")
+                return
+            if path == "/api/selfcheck":
+                self._json({"result": load_selfcheck_result()})
+                return
+            if path == "/api/selfcheck/video":
+                self._send_file(SELFCHECK_FILE, "video/mp4")
+                return
+            if path == "/api/review/media":
+                from urllib.parse import urlparse, parse_qs
+                qs = parse_qs(urlparse(self.path).query)
+                key = (qs.get("key") or [""])[0]
+                it = find_review_item(key)
+                fp = Path(it.get("file") or "") if it else None
+                if not fp or not fp.exists():
+                    self._send(404, "video not found", "text/plain; charset=utf-8")
+                    return
+                self._send_file(fp, "video/mp4")
+                return
+            if path == "/api/update/status":
+                self._json(update_status_view())
+                return
+            if path == "/api/report":
+                self._json(build_report_data())
+                return
+            if path == "/report":
+                body, _ = report_html()
+                download = "download=1" in self.path
+                if download:
+                    from urllib.parse import quote
+                    data = body.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Disposition",
+                                     "attachment; filename*=UTF-8''" + quote("考试录像完整性报告.html"))
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(data)
+                    except Exception:
+                        pass
+                else:
+                    self._send(200, body, "text/html; charset=utf-8")
                 return
             if path == "/api/exam/status":
                 self._json(exam_status())
@@ -2311,7 +3395,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/review":
                 self._json({"batch": load_batch(), "meta": exam_meta(),
-                            "roster": load_roster().get("students", [])})
+                            "roster": load_roster().get("students", []),
+                            "session": load_session()})
                 return
             if path == "/api/exports":
                 s = load_settings()
@@ -2349,10 +3434,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._apply(body))
                 return
             if path == "/api/exam/start":
-                self._json(start_exam())
+                self._json(start_exam(body))
                 return
             if path == "/api/exam/stop":
                 self._json(stop_exam())
+                return
+            if path == "/api/exam/resume":
+                self._json(resume_interrupted_exam())
+                return
+            if path == "/api/exam/finish":
+                self._json(finish_interrupted_exam())
+                return
+            if path == "/api/selfcheck/run":
+                self._json(run_selfcheck())
+                return
+            if path == "/api/selfcheck/test-record":
+                try:
+                    sec = int(body.get("seconds") or 10)
+                except Exception:
+                    sec = 10
+                self._json(record_selfcheck_video(max(3, min(60, sec))))
+                return
+            if path == "/api/report/export":
+                self._json(export_report_file())
+                return
+            if path == "/api/update/run":
+                self._json(run_update_background())
                 return
             if path == "/api/manual_record/start":
                 self._json(start_manual_record())
@@ -2431,6 +3538,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/review":
                 self._json(review_save(body))
                 return
+            if path == "/api/review/merge":
+                self._json(review_merge(body))
+                return
+            if path == "/api/review/split":
+                self._json(review_split(body))
+                return
             self._send(404, "not found", "text/plain; charset=utf-8")
         except Exception:
             self._json({"ok": False, "error": traceback.format_exc()[-800:]}, 500)
@@ -2499,8 +3612,14 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "server.pid").write_text(str(os.getpid()))
+    try:
+        detect_interrupted_session_on_boot()
+    except Exception:
+        pass
     threading.Thread(target=export_watcher, daemon=True).start()
     threading.Thread(target=enum_watcher, daemon=True).start()
+    threading.Thread(target=sleep_guard_thread, daemon=True).start()
+    threading.Thread(target=disk_guard_thread, daemon=True).start()
     try:
         cur_b = load_batch()
         if cur_b and cur_b.get("status") in ("queued", "running"):
