@@ -58,9 +58,23 @@ FFMPEG_STATIC_BASE = [
 ]
 
 
-def platform_key():
+def _hardware_arch():
+    """真实 CPU 架构。macOS 上即使 Python 跑在 Rosetta 转译下，也用 sysctl 取硬件架构，
+    避免在 Apple Silicon 上误下 x86_64 二进制（未装 Rosetta 时无法执行）。"""
+    if IS_MAC:
+        try:
+            r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"],
+                               capture_output=True, text=True, timeout=6)
+            if (r.stdout or "").strip() == "1":
+                return "arm64"
+        except Exception:
+            pass
     m = platform.machine().lower()
-    arch = "arm64" if m in ("arm64", "aarch64") else "amd64"
+    return "arm64" if m in ("arm64", "aarch64") else "amd64"
+
+
+def platform_key():
+    arch = _hardware_arch()
     if IS_WIN:
         return f"win-{arch}"
     if IS_MAC:
@@ -70,15 +84,13 @@ def platform_key():
 
 def ffmpeg_platform_key():
     """ffmpeg-static 的资源命名使用 x64 / arm64（与 mediamtx 的 amd64 命名不同）。"""
-    m = platform.machine().lower()
+    arch = _hardware_arch()
     if IS_WIN:
         # 暂不区分 Windows ARM64：x64 版本可原生/经系统兼容层运行
         return "win32-x64"
     if IS_MAC:
-        return "darwin-arm64" if m in ("arm64", "aarch64") else "darwin-x64"
-    if m in ("aarch64", "arm64"):
-        return "linux-arm64"
-    return "linux-x64"
+        return "darwin-arm64" if arch == "arm64" else "darwin-x64"
+    return "linux-arm64" if arch == "arm64" else "linux-x64"
 
 
 def _exe_name(name):

@@ -1160,6 +1160,57 @@
   }
   .banner-hidden { display: none; }
 
+  /* ---- Camera diagnostics ---- */
+  .cam-diag {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-secondary);
+  }
+  .cam-diag.warn {
+    background: var(--warning-soft);
+    border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+    color: var(--warning-text);
+  }
+  .cam-diag.error {
+    background: color-mix(in srgb, #ef4444 9%, var(--surface-2));
+    border-color: color-mix(in srgb, #ef4444 32%, transparent);
+    color: #b42318;
+  }
+  .cam-diag-title { font-weight: 700; font-size: 13px; }
+  .cam-diag-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cam-diag button {
+    appearance: none;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    border-radius: 8px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cam-diag button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+  .cam-diag details { margin-top: 2px; }
+  .cam-diag summary { cursor: pointer; font-weight: 600; opacity: .85; }
+  .cam-diag pre {
+    margin: 6px 0 0;
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-size: 11px;
+    line-height: 1.45;
+    opacity: .85;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
   /* ---- Pills ---- */
   .pill {
     display: inline-flex;
@@ -1919,6 +1970,10 @@
             </div>
           </div>
 
+          <div class="form-row" id="cam-diag-row" hidden>
+            <div id="cam-diag" class="cam-diag" role="alert"></div>
+          </div>
+
           <div class="form-row">
             <label for="chk-audio">录音开关</label>
             <div class="switch-line">
@@ -2019,8 +2074,14 @@
 
 <footer>
   <svg class="ico ico-14"><use href="#i-server"/></svg>
-  <span>本地控制台 127.0.0.1:8899 · 所有操作仅作用于本机考试录像系统</span>
+  <span>本地控制台 <span id="footer-host">127.0.0.1:8899</span> · 所有操作仅作用于本机考试录像系统</span>
 </footer>
+<script>
+  (function () {
+    var el = document.getElementById("footer-host");
+    if (el && location.host) el.textContent = location.host;
+  })();
+</script>
 
 <!-- Stop Exam Confirm Modal -->
 <div class="modal-backdrop" id="stop-modal" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
@@ -2220,6 +2281,7 @@ function applyCameras(data) {
   const sig = camSignature(data);
   const isFirst = sel.options.length === 0 && !CAMERAS;
   CAMERAS = data;
+  renderCamDiag(data.diagnostics);
   if (!isFirst && sel.dataset.sig === sig) return;
   const prev = sel.value;
   const prevA = as.value;
@@ -2272,6 +2334,91 @@ async function refreshCameras(silent = false) {
     setIcon(btn.querySelector("svg"), "refresh", false);
     const busy = OVERVIEW && OVERVIEW.exam && OVERVIEW.exam.phase !== "idle";
     btn.disabled = !!busy;
+  }
+}
+
+const CAM_DIAG_TITLE = {
+  missing_binary: "缺少 ffmpeg，无法识别摄像头",
+  arch_mismatch: "ffmpeg 与本机芯片架构不匹配",
+  permission_denied: "摄像头权限未授予终端",
+  no_device: "系统未检测到摄像头或采集设备",
+  enum_failed: "摄像头枚举失败",
+  unknown: "摄像头识别异常"
+};
+
+function renderCamDiag(diag) {
+  const row = $("cam-diag-row");
+  const box = $("cam-diag");
+  if (!row || !box) return;
+  if (!diag || diag.kind === "ok") {
+    row.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  row.hidden = false;
+  const kind = diag.kind || "unknown";
+  const isPerm = kind === "permission_denied";
+  box.className = "cam-diag " + (isPerm ? "warn" : "error");
+  const title = CAM_DIAG_TITLE[kind] || CAM_DIAG_TITLE.unknown;
+  const actions = [];
+  if (isPerm) {
+    actions.push('<button type="button" onclick="openCameraSettings()">打开摄像头权限设置</button>');
+  }
+  actions.push('<button type="button" onclick="refreshCameras()">重新识别</button>');
+  actions.push('<button type="button" onclick="copyCamDiag()">复制诊断信息</button>');
+  const raw = diag.raw
+    ? `<details><summary>诊断详情（可复制发给运维）</summary><pre>${esc(diag.raw.slice(-1400))}</pre></details>`
+    : "";
+  box.innerHTML =
+    `<div class="cam-diag-title">${esc(title)}</div>` +
+    `<div>${esc(diag.hint || "请重新识别，或复制诊断信息联系运维。")}</div>` +
+    `<div class="cam-diag-actions">${actions.join("")}</div>${raw}`;
+}
+
+async function openCameraSettings() {
+  try {
+    const r = await api("/api/diagnostics/open-camera-settings", { method: "POST" });
+    toast((r && r.message) || "已打开系统设置", "success", 5200);
+  } catch (e) {
+    toast("无法自动打开系统设置：" + e, "error", 5000);
+  }
+}
+
+function camDiagText() {
+  const d = (CAMERAS && CAMERAS.diagnostics) || {};
+  const lines = [
+    "考试录像控制台 · 摄像头诊断",
+    "时间: " + new Date().toLocaleString(),
+    "平台: " + (d.platform || "") + " / 架构: " + (d.arch || ""),
+    "ffmpeg: " + (d.ffmpeg || "") + "（存在=" + d.ffmpeg_exists + "，版本=" + (d.ffmpeg_version || "未知") + "）",
+    "诊断类型: " + (d.kind || "unknown"),
+    "建议: " + (d.hint || ""),
+    "识别到摄像头: " + JSON.stringify(((CAMERAS && CAMERAS.video) || []).map((c) => c.label || c.name)),
+    "识别到麦克风: " + JSON.stringify((CAMERAS && CAMERAS.audio) || []),
+    "---- ffmpeg 原始输出 ----",
+    d.raw || "(无)"
+  ];
+  return lines.join("\n");
+}
+
+async function copyCamDiag() {
+  const text = camDiagText();
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    toast("诊断信息已复制，可直接粘贴发给运维", "success", 4200);
+  } catch (e) {
+    toast("复制失败，请展开“诊断详情”手动选择复制", "error", 5000);
   }
 }
 

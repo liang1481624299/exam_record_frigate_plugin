@@ -132,7 +132,7 @@ CAPTURE_LOG = DATA_DIR / "capture.log"
 MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
 CAPTURE_PID = DATA_DIR / "capture.pid"
 MEDIAMTX_PID = DATA_DIR / "mediamtx.pid"
-PORT = 8899
+PORT = int(os.environ.get("EXAM_PORT", "8899"))
 CAMERA = "exam"
 RTSP_PORT = 18554
 RTSP_URL = f"rtsp://127.0.0.1:{RTSP_PORT}/{CAMERA}"
@@ -454,8 +454,12 @@ def capture_encoder_candidates(st):
     return plan
 
 
-def build_capture_args(st, encoder=None):
-    """按平台生成采集参数（Windows: dshow / Linux: v4l2(+pulse/tcp/alsa) / macOS: avfoundation）"""
+def build_capture_args(st, encoder=None, default_format=False):
+    """按平台生成采集参数（Windows: dshow / Linux: v4l2(+pulse/tcp/alsa) / macOS: avfoundation）。
+
+    default_format=True 时 macOS 不强制分辨率/帧率/像素格式，交给 avfoundation 设备默认值，
+    用于外接采集卡/相机不支持所选格式时的兼容回退。
+    """
     ff = str(FFMPEG)
     w, h = int(st["width"]), int(st["height"])
     fps = int(st.get("fps", 30))
@@ -478,7 +482,9 @@ def build_capture_args(st, encoder=None):
         args += ["-video_size", f"{w}x{h}", "-framerate", str(fps)]
         args += ["-i", _device_expr(st["video_device"], audio_dev)]
     elif IS_MAC:
-        args += ["-f", "avfoundation", "-framerate", str(fps), "-video_size", f"{w}x{h}", "-pix_fmt", "nv12"]
+        args += ["-f", "avfoundation"]
+        if not default_format:
+            args += ["-framerate", str(fps), "-video_size", f"{w}x{h}", "-pix_fmt", "nv12"]
         dev = str(st["video_device"])
         args += ["-i", f"{dev}:{audio_dev}" if audio_dev else dev]
         has_audio = bool(audio_dev)
@@ -545,32 +551,50 @@ def start_capture(st=None):
         if not plan:
             return False, "当前设置为仅硬件编码，但未检测到可用硬件编码器；请改为「自动」或「软件编码」"
         last_err = ""
-        for idx, enc in enumerate(plan):
-            stop_capture()
-            time.sleep(0.6)
-            log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
-            args = build_capture_args(st, encoder=enc)
-            p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log,
-                                 cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
-            log.close()
-            CAPTURE_PID.write_text(str(p.pid))
-            time.sleep(1.6)
-            if p.poll() is None:
-                if str(st.get("last_encoder") or "") != enc:
-                    st["last_encoder"] = enc
-                    try:
-                        save_settings(st)
-                    except Exception:
-                        pass
-                fallback = "（硬件编码不可用，已自动回退软件编码）" if idx > 0 else ""
-                return True, f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
-            tail = read_log_tail(CAPTURE_LOG, 6)
-            last_err = f"{enc}: {tail}"
-            try:
-                if CAPTURE_PID.exists() and int(CAPTURE_PID.read_text().strip()) == p.pid:
-                    CAPTURE_PID.unlink(missing_ok=True)
-            except Exception:
-                pass
+        # macOS 外接采集卡/相机可能不支持指定分辨率或 nv12 像素格式：
+        # 第一轮按设置参数尝试；全部失败且日志指向格式问题时，用设备默认格式再试一轮。
+        for fmt_round in (False, True):
+            if fmt_round and not IS_MAC:
+                break
+            for idx, enc in enumerate(plan):
+                stop_capture()
+                time.sleep(0.6)
+                log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
+                args = build_capture_args(st, encoder=enc, default_format=fmt_round)
+                p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log,
+                                     cwd=str(ROOT), creationflags=CREATE_NO_WINDOW)
+                log.close()
+                CAPTURE_PID.write_text(str(p.pid))
+                time.sleep(1.6)
+                if p.poll() is None:
+                    if str(st.get("last_encoder") or "") != enc:
+                        st["last_encoder"] = enc
+                        try:
+                            save_settings(st)
+                        except Exception:
+                            pass
+                    notes = []
+                    if idx > 0:
+                        notes.append("硬件编码不可用，已自动回退软件编码")
+                    if fmt_round:
+                        notes.append("所选分辨率/格式不被设备支持，已改用设备默认格式")
+                    fallback = ("（" + "；".join(notes) + "）") if notes else ""
+                    return True, f"采集已启动 (pid {p.pid}，编码 {enc}){fallback}"
+                tail = read_log_tail(CAPTURE_LOG, 8)
+                last_err = f"{enc}: {tail}"
+                try:
+                    if CAPTURE_PID.exists() and int(CAPTURE_PID.read_text().strip()) == p.pid:
+                        CAPTURE_PID.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            if IS_MAC and not fmt_round:
+                low = (last_err or "").lower()
+                if any(k in low for k in (
+                        "not supported", "invalid argument", "could not configure",
+                        "video_size", "pixel format", "does not support",
+                        "failed to set", "no such")):
+                    continue
+            break
         return False, "采集进程启动后立即退出：" + last_err
 
 
@@ -813,8 +837,71 @@ def list_pulse_sources():
 
 
 # ---- macOS: AVFoundation ----
+def _platform_arch():
+    if hasattr(os, "uname"):
+        try:
+            return os.uname().machine
+        except Exception:
+            pass
+    return os.environ.get("PROCESSOR_ARCHITECTURE", "")
+
+
+def _mac_hw_arch():
+    """硬件架构（Apple Silicon 下即使进程走 Rosetta 也能正确返回 arm64）。"""
+    try:
+        r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"],
+                           capture_output=True, text=True, timeout=6)
+        if (r.stdout or "").strip() == "1":
+            return "arm64"
+    except Exception:
+        pass
+    return _platform_arch()
+
+
+def _ffmpeg_version_line():
+    if not _bin_exists(FFMPEG):
+        return ""
+    try:
+        p = subprocess.run([str(FFMPEG), "-hide_banner", "-version"],
+                           capture_output=True, timeout=12, creationflags=CREATE_NO_WINDOW)
+        txt = ((p.stdout or b"") + (p.stderr or b"")).decode("utf-8", "replace")
+        for line in txt.splitlines():
+            if "ffmpeg version" in line:
+                return line.strip()[:160]
+        return next((ln.strip()[:160] for ln in txt.splitlines() if ln.strip()), "")
+    except Exception as e:
+        return "无法执行：" + str(e)[:120]
+
+
+_MAC_PERM_KEYWORDS = (
+    "not authorized", "permission denied", "operation not permitted",
+    "access denied", "not permitted", "requires permission", "tcc",
+)
+
+
 def list_avfoundation():
-    out = _run_ff(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], timeout=12)
+    """枚举 macOS 摄像头/麦克风。返回 (cams, auds, diagnostics)；
+    diagnostics 让前端能区分“没装 ffmpeg / 没权限 / 系统没设备 / 架构不符”，不再静默空列表。"""
+    meta = {
+        "platform": "macos",
+        "arch": _mac_hw_arch(),
+        "ffmpeg": str(FFMPEG),
+        "ffmpeg_exists": _bin_exists(FFMPEG),
+        "ffmpeg_version": "",
+        "kind": "ok",
+        "hint": "",
+        "raw": "",
+    }
+    if not meta["ffmpeg_exists"]:
+        meta["kind"] = "missing_binary"
+        meta["hint"] = ("未找到 ffmpeg，摄像头无法识别。请重新双击「mac启动控制台.command」，"
+                        "启动器会自动下载 Apple Silicon/Intel 原生便携版 ffmpeg（无需 Homebrew）；"
+                        "或在终端执行 brew install ffmpeg 后点“重新识别”。")
+        return [], [], meta
+
+    meta["ffmpeg_version"] = _ffmpeg_version_line()
+    out = _run_ff(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], timeout=15)
+    meta["raw"] = (out or "")[-1800:]
     cams, auds, section = [], [], None
     default_fmts = [
         {"codec": "nv12", "width": 1920, "height": 1080, "fps": 30},
@@ -849,7 +936,65 @@ def list_avfoundation():
         else:
             if idx not in auds:
                 auds.append(idx)
-    return cams, auds
+
+    if not cams:
+        low = (out or "").lower()
+        if "bad cpu type" in low:
+            meta["kind"] = "arch_mismatch"
+            meta["hint"] = ("ffmpeg 是 Intel 版且本机未安装 Rosetta 2，无法在 Apple Silicon 上运行。"
+                            "请重新运行启动器自动下载原生 arm64 版；或在终端执行 "
+                            "softwareupdate --install-rosetta --agree-to-license 后重试。")
+        elif any(k in low for k in _MAC_PERM_KEYWORDS):
+            meta["kind"] = "permission_denied"
+            meta["hint"] = ("系统拒绝了摄像头访问。请打开「系统设置 → 隐私与安全性 → 摄像头」，"
+                            "允许启动控制台所用的终端 App（如“终端”/Terminal），再点“重新识别”。")
+        elif "avfoundation video devices" in low:
+            meta["kind"] = "no_device"
+            meta["hint"] = ("ffmpeg 正常，但系统没有枚举到摄像头。请检查摄像头/采集卡连接："
+                            "尽量直连 Mac 的 USB-C 口、更换数据线（排除纯充电线），HDMI 采集需相机处于取景/输出状态；"
+                            "也可在「系统报告 → 摄像头」确认设备是否出现后重新识别。")
+        else:
+            meta["kind"] = "enum_failed"
+            meta["hint"] = ("摄像头枚举失败，可点“复制诊断信息”发给运维；也可重新插拔设备后点“重新识别”。")
+    else:
+        meta["kind"] = "ok"
+    return cams, auds, meta
+
+
+def open_camera_privacy_settings():
+    """打开系统摄像头隐私设置（仅本机控制台调用），返回中文结果。"""
+    try:
+        if IS_MAC:
+            subprocess.Popen(
+                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "message": "已打开「系统设置 → 隐私与安全性 → 摄像头」，请允许终端后重新识别。"}
+        if IS_WIN:
+            os.startfile("ms-settings:privacy-webcam")  # type: ignore[attr-defined]
+            return {"ok": True, "message": "已打开 Windows 摄像头隐私设置，请允许桌面应用访问。"}
+        for cmd in (["xdg-open", "gnome-control-center", "privacy"],
+                    ["xdg-open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"]):
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return {"ok": True, "message": "已尝试打开系统隐私设置，请允许摄像头访问。"}
+            except Exception:
+                continue
+        return {"ok": False, "message": "未能自动打开设置，请手动进入系统隐私设置允许摄像头访问。"}
+    except Exception as e:
+        return {"ok": False, "message": "无法自动打开设置：" + str(e)[:160]}
+
+
+def _generic_diag(kind="ok", hint=""):
+    return {
+        "platform": "windows" if IS_WIN else ("macos" if IS_MAC else "linux"),
+        "arch": _platform_arch(),
+        "ffmpeg": str(FFMPEG),
+        "ffmpeg_exists": _bin_exists(FFMPEG),
+        "ffmpeg_version": _ffmpeg_version_line(),
+        "kind": kind,
+        "hint": hint,
+        "raw": "",
+    }
 
 
 def enumerate_cameras(force=False):
@@ -857,6 +1002,7 @@ def enumerate_cameras(force=False):
         old = _enum_cache["data"]
         if not force and old and time.time() - _enum_cache["ts"] < 40:
             return old
+        diag = None
         if IS_WIN:
             vids, auds = list_dshow_devices()
             old_map = {c["name"]: c.get("formats") or [] for c in (old or {}).get("video", [])}
@@ -867,15 +1013,21 @@ def enumerate_cameras(force=False):
                     # 摄像头正被采集占用时 list_options 可能拿不到格式，沿用上次结果
                     fmts = old_map[v]
                 cams.append({"id": v, "name": v, "label": v, "formats": fmts})
+            diag = _generic_diag(
+                "ok" if cams else "no_device",
+                "" if cams else "未发现摄像头，请检查 USB 连接、摄像头隐私权限，或是否被其他程序占用。")
         elif IS_MAC:
-            cams, auds = list_avfoundation()
+            cams, auds, diag = list_avfoundation()
         else:
             cams = list_v4l2_cameras()
             auds = list_pulse_sources()
             if tcp_open(8098):
                 # 本机 USB 音频桥（如 ArchBook 的 exam-audio-daemon，raw s16le 32k 2ch）
                 auds.append("tcp://127.0.0.1:8098")
-        data = {"video": cams, "audio": auds, "ts": time.time()}
+            diag = _generic_diag(
+                "ok" if cams else "no_device",
+                "" if cams else "未发现可用的 V4L2 摄像头（/dev/video*），请检查连接与当前用户的 video 组权限。")
+        data = {"video": cams, "audio": auds, "ts": time.time(), "diagnostics": diag}
         _enum_cache["data"] = data
         _enum_cache["ts"] = time.time()
         return data
@@ -886,7 +1038,7 @@ def _quick_device_names():
         vids, auds = list_dshow_devices()
         return set(vids), set(auds)
     if IS_MAC:
-        cams, auds = list_avfoundation()
+        cams, auds, _meta = list_avfoundation()
         return {c["id"] for c in cams}, set(auds)
     vids = set()
     sysdir = Path("/sys/class/video4linux")
@@ -1827,6 +1979,21 @@ def remove_file_safe(path):
         pass
 
 
+def _ffmpeg_probe_fallback(path, out):
+    """ffprobe 缺失时，用 ffmpeg -i 的 stderr 文本解析时长与音视频流（尽力而为）。"""
+    try:
+        p = subprocess.run([str(FFMPEG), "-hide_banner", "-i", str(path)],
+                           capture_output=True, timeout=25, creationflags=CREATE_NO_WINDOW)
+        txt = ((p.stderr or b"") + (p.stdout or b"")).decode("utf-8", "replace")
+        m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", txt)
+        if m:
+            out["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        out["has_video"] = bool(re.search(r"Stream #\S+.*Video:", txt))
+        out["has_audio"] = bool(re.search(r"Stream #\S+.*Audio:", txt))
+    except Exception:
+        pass
+
+
 def ffprobe_info(path):
     out = {"duration": 0.0, "has_audio": False, "has_video": False}
     try:
@@ -1840,6 +2007,8 @@ def ffprobe_info(path):
         out["has_video"] = any(s.get("codec_type") == "video" for s in streams)
     except Exception:
         pass
+    if not out["has_video"] and not out["has_audio"]:
+        _ffmpeg_probe_fallback(path, out)
     return out
 
 
@@ -4033,6 +4202,9 @@ class Handler(BaseHTTPRequestHandler):
                 dst.mkdir(parents=True, exist_ok=True)
                 open_folder(str(dst))
                 self._json({"ok": True})
+                return
+            if path == "/api/diagnostics/open-camera-settings":
+                self._json(open_camera_privacy_settings())
                 return
             if path == "/api/roster":
                 try:
