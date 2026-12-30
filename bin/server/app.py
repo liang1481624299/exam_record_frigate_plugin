@@ -1055,9 +1055,9 @@ def render_config(st, exam=None):
                                   exam_zone_block=zone_block)
 
 
-def sync_frigate_config(st, restart=True):
+def sync_frigate_config(st, restart=True, idle=False):
     """写 config.yaml -> docker cp 到容器 -> 调 /api/restart"""
-    text = render_config(st)
+    text = render_config(st, exam=False if idle else None)
     changed = True
     if CONFIG_YAML.exists():
         changed = CONFIG_YAML.read_text(encoding="utf-8") != text
@@ -1592,15 +1592,19 @@ def _finish_exam_export(name):
         if load_manual_record().get("state") != "exporting":
             break
         time.sleep(1)
+        # 先切回空闲配置并等 Frigate 恢复响应，再标记 idle/done：
+    # 否则刚导出完马上点「导出考生录像」时 Frigate 还在重启，会误报没有考生段。
+    try:
+        sync_frigate_config(load_settings(), restart=True, idle=True)
+        _wait_camera_ready(90)
+    except Exception:
+        pass
     with _lock:
         s = load_session()
         if s.get("export_name") == name and s.get("phase") == "exporting":
             s.update({"phase": "idle", "export_status": status})
             save_session(s)
-        try:
-            sync_frigate_config(load_settings(), restart=True)
-        except Exception:
-            pass
+            _invalidate_rec_state()
 
 
 def compute_exam_segments(sess):
