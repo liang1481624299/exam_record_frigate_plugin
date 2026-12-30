@@ -77,7 +77,7 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 
 | 依赖 | 版本 / 说明 |
 | :--- | :--- |
-| 容器运行时 | Windows：Docker Desktop（WSL2 后端）；macOS / Windows：启动器自动发现并拉起 Kiri、Docker Desktop、OrbStack、Colima、Rancher Desktop、Podman Desktop 等任意可部署 Frigate 的容器运行时；都没有时默认下载安装官方 Docker Desktop；Linux：Docker Engine（缺失时自动安装并启动，兼容 systemd 与容器环境直接拉起 dockerd） |
+| 容器运行时 | Windows：Docker Desktop（WSL2 后端）；macOS / Windows：启动器自动发现并拉起 Kiri、Docker Desktop、OrbStack、Colima、Rancher Desktop、Podman Desktop 等任意可部署 Frigate 的容器运行时；都没有时默认下载安装官方 Docker Desktop；Linux：Docker Engine（缺失时自动安装并启动，兼容 systemd 与容器环境直接拉起 dockerd；Ubuntu 默认 apt 源不可用时自动改用中科大/阿里云/清华镜像源） |
 | Frigate 镜像 | 多架构镜像（含 `linux/amd64` 与 `linux/arm64`），默认依次尝试 `docker.cnb.cool/frigate-cn/frigate:stable`、`ghcr.dockerproxy.net/blakeblackshear/frigate:stable`、`ghcr.io/blakeblackshear/frigate:stable`、`blakeblackshear/frigate:stable`；离线机需提前 `docker load` |
 | 小工具 | 首次启动自动补齐到 `bin/tools/`：Windows 便携 Python 3.13 + MinGit + FFmpeg，全平台便携 FFmpeg/ffprobe（优先 npmmirror 国内高速镜像，测速择优）与 mediamtx；系统已装的 ffmpeg / git / python 会优先复用；可用 `python bin/tools_bootstrap.py check` 查看版本、`ensure` 补齐、`update` 强制更新 |
 | 浏览器 | 任意现代浏览器，访问 `http://127.0.0.1:8899` |
@@ -132,7 +132,7 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 从 GitHub 点 `Code → Download ZIP` 得到的目录没有 `.git`，无法直接 `git pull`。启动器检测到 `bin/launcher.py` 存在但无 `.git` 时，会先把现有代码（不含 `bin/tools`、`bin/data`、录像与导出）完整备份到 `bin/data/backup/pre-git-init-<时间戳>/`，然后 `git init`、关联官方仓库、`git fetch --depth 1` 拉取最新 `main`（终端显示 git 下载进度），最后 `git reset --hard FETCH_HEAD` 对齐。`reset` 只对齐被 Git 跟踪的源码，被忽略的便携工具、配置、录像和导出都会保留。之后每次启动即按普通 Git 仓库自动更新。
 
 **进度条与下载源**
-便携 Python、MinGit、FFmpeg、mediamtx、Frigate 镜像以及 `git fetch` 都在当前终端实时输出彩色进度：交互终端为动态进度条（含已下载/总大小、速度与剩余时间），被重定向到日志时按每 10% 输出一行。多源下载会先并行测速再按速度选择最快源（不会“连上慢源就卡几小时”）：Python 优先 npmmirror / python.org 测速，MinGit 测速清华/南大/北外镜像，FFmpeg/ffprobe 直接走 npmmirror 的 ffmpeg-static 国内高速镜像（Windows / macOS x86_64 / macOS arm64 / Linux 自动识别），MediaMTX 与源码在 GitHub 加速源间测速择优；Frigate 镜像默认走国内可访问的多架构镜像源。
+便携 Python、MinGit、FFmpeg、mediamtx、Frigate 镜像以及 `git fetch` 都在当前终端实时输出彩色进度：交互终端为动态进度条（含已下载/总大小、速度与剩余时间），被重定向到日志时按每 10% 输出一行。多源下载会先并行测速再按速度选择最快源（不会“连上慢源就卡几小时”）：Python 优先 npmmirror / python.org 测速，MinGit 测速清华/南大/北外镜像，FFmpeg/ffprobe 直接走 npmmirror 的 ffmpeg-static 国内高速镜像（Windows / macOS x86_64 / macOS arm64 / Linux 自动识别），MediaMTX 与源码在 GitHub 加速源间测速择优；8 MB 以上且服务器支持 Range 的文件自动启用多连接分片并发下载（macOS 实测 MediaMTX 由单连接 293 秒降到约 30 秒）；Git 更新前先并行探测各源码源 `info/refs` 延迟（总等待上限 4 秒）再选最快的源拉取；Frigate 镜像默认走国内可访问的多架构镜像源。
 
 **macOS（含 Apple Silicon M 系列）**
 
@@ -167,12 +167,13 @@ Windows 的 `.cmd` 与 macOS/Linux 的 `.command/.sh` 在启动时会先把自�
 
 | 平台 | 本次实测结果 |
 | :--- | :--- |
-| Windows 11（ROG ZEPHYRUS，Docker 29.10.2 / Frigate 0.18.4） | `py_compile`、`launcher status`、`update.py --on-start/--check`、`tools_bootstrap check`、`docker_runtime` 诊断通过；Frigate 容器与控制台在 ROG 持续运行；全新 GitHub ZIP 解压副本首次关联到最新提交、`git status` 干净，`.cmd` 为 CRLF、`.sh/.command` 为 LF 且带可执行位；安全解压单元测试通过。历史完整考试「录制 → 停止 → 自动导出 mp4（H.264 + AAC）」链路曾在本机通过 |
-| Linux（Ubuntu 22.04 x86_64 云主机，无 Docker） | `py_compile`（Python 3.12）、四个入口 `sh -n`/`bash -n` 通过；无 Docker 时 `docker_runtime.py` 优雅诊断（rc=1，不抛异常）；`tools_bootstrap ensure` 实测下载并解压 mediamtx 1.23.0（28 MB，每 10% 进度）后复检全绿；`update.py --check` 完整输出 JSON（rc=0）；tar.gz 解压版首次关联到最新提交且工作区干净；`elevate` 的 sudo 通道验证通过。**未接摄像头、未运行容器与采集** |
-| macOS Apple Silicon（M5 / macOS 27，用户机 yezi） | **尚未在 macOS 实机验证**。已完成 arm64 适配与静态检查：Frigate 多架构镜像含 `linux/arm64`、Kiri / Docker Desktop / OrbStack / Colima 发现与拉起、Xcode 命令行工具引导、`.command` 为 LF 且带 755 位、自提权通道。需真机按上文「macOS」步骤操作，并回传 `python3 bin/docker_runtime.py` 诊断 |
-| Intel MacBook Air / ArchBook（历史记录） | 旧版曾记录 AVFoundation + VideoToolbox / V4L2 + VAAPI 整场录制导出通过；当前环境无法复核，且 ArchBook 已改为 Arch Linux 双系统，列为**待复测** |
+| Windows 11（ROG ZEPHYRUS，Docker 29.10.2 / Frigate 0.18.4） | 最新提交下实测 `Windows启动控制台.cmd`：自复制保护生效，源码测速后经 GitHub 直连确认最新版本，Docker 就绪，Frigate 容器启动，控制台 8899 在 6 秒内返回 HTTP 200；`Windows停止控制台.cmd` 停止采集与控制台服务，稍后 Frigate 容器也停止，`launcher.py status` 全停。`py_compile`、`launcher status`、`update.py`、`tools_bootstrap check` 通过；`.cmd` 为 CRLF、`.sh/.command` 为 LF 且带可执行位。历史完整考试「录制 → 停止 → 自动导出 mp4（H.264 + AAC）」链路曾在本机通过 |
+| macOS Intel MacBook Air（x86_64，macOS） | 全新克隆后实测 `mac启动控制台.command`：自复制保护生效；源码延迟探测选中 ghproxy.net（1.28s，gh-proxy.com 8.5s 被排后），git fetch 约 2 秒确认最新；FFmpeg/ffprobe 从 npmmirror 下载 24.1 MB 各约 4 秒；MediaMTX 启用 Range 分片并发下载 28.9 MB 用时 29.9 秒（旧版单连接 293 秒）；自动拉起 Docker Desktop，启动本机 Frigate 镜像容器，控制台 8899 返回 HTTP 200；`mac停止控制台.command` 停止控制台与 Frigate 容器，等待 15 秒后 status 全停。x86_64 与 arm64 共用同一个 `.command`；本机为 x86_64，arm64 机未实机复测 |
+| Linux（Ubuntu 22.04 x86_64 云主机，容器环境） | 克隆最新源码后 `linux启动控制台.sh` 的检查更新步骤通过（识别最新版本）；`linux停止控制台.sh` 停止成功、status 全停。该云主机是无特权容器（无 systemd、`CapEff=0`、cgroup2 只读），默认 Ubuntu apt 源 503 时已验证中科大镜像可达（17 MB/s）并可安装 `docker.io`，但 `dockerd` 因 iptables `Permission denied` 无法启动，**因此本机无法完成 Frigate 容器启动**；已补充 Ubuntu apt 国内镜像自动回退，完整容器链路需在具备 `CAP_NET_ADMIN` 的普通 Linux 主机/虚拟机复测 |
+| macOS Apple Silicon（M5 / macOS 27，用户机 yezi） | **尚未在 Apple Silicon 实机验证**；共享 `.command` 会按 `uname -m` 自动适配 arm64，容器运行时发现/拉起逻辑与 Intel 机一致，建议真机执行 `python3 bin/docker_runtime.py` 诊断确认 |
+| Intel MacBook Air / ArchBook（Arch Linux 双系统） | Arch Linux 侧本轮未测试；旧版曾记录 AVFoundation + VideoToolbox / V4L2 + VAAPI 整场录制导出通过，列为**待复测** |
 
-> 说明：本项目为跨平台项目，每次修改后应在 Windows、Linux、macOS 三端分别实机测试；在缺少 macOS 环境时，本文档会明确标注「macOS 未实机验证」，不以静态检查代替真机结论。
+> 说明：本项目为跨平台项目，每次修改后应在 Windows、Linux、macOS 三端分别实机测试；缺少对应真机或受容器权限限制时，本文档会明确标注未验证范围，不以静态检查代替真机结论。
 
 ## 目录结构
 
@@ -245,7 +246,8 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 
 ## 已知限制与后续
 
-- **macOS 尚未实机验证**：当前开发与自动化测试在 Windows 11 与 Linux（Ubuntu）完成，Apple Silicon macOS 的容器运行时拉起、USB 摄像头（AVFoundation）、VideoToolbox 硬编与 Gatekeeper 流程仍需真机确认；Kiri 为第三方轻量运行时，首次启动可能需要在其图形界面完成授权或初始化。
+- **部分平台尚未实机验证**：Intel MacBook Air（x86_64）已完成启动/停止与下载测速实测；Apple Silicon arm64 与 Arch Linux 侧仍需真机复测（共享 `.command` 会按架构自动选择）。USB 摄像头（AVFoundation）、VideoToolbox 硬编与 Gatekeeper 流程仍建议在目标机确认。
+- **无特权容器不能嵌套 Docker**：Linux 普通主机/虚拟机可按脚本自动安装并启动 Docker Engine；若本身运行在无 `CAP_NET_ADMIN`、cgroup 只读、无 systemd 的容器里，`dockerd` 无法创建网络/容器，需要改用有权限的虚拟机或宿主机。
 - **多摄像头同时接入未做**：当前支持多摄像头枚举后选一个，切换会重启采集；原始需求只要求可枚举选择。
 - **自动识别考生 = 画面内有人分段**：基于 Frigate `person + exam_zone` 自动分段，不包含人脸/身份识别；身份对号靠考序表与人工校对页。
 - **账号与考场信息下发为预留占位**：`ACCOUNT_FEATURE_ENABLED = False`，未接真实服务端；协议见 `bin/docs/账号与考场信息下发协议.md`。

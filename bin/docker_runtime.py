@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 IS_WIN = os.name == "nt"
@@ -455,6 +456,34 @@ def _install_docker_desktop_win(log=print):
     return False
 
 
+def _ubuntu_codename():
+    """读取 /etc/os-release，返回 (代号, 临时 apt 源文件, 空 sourceparts 目录)；非 Ubuntu 返回 None。"""
+    try:
+        kv = {}
+        for line in Path("/etc/os-release").read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip()] = v.strip().strip('"').strip("'")
+        if kv.get("ID", "").lower() != "ubuntu":
+            return None
+        codename = kv.get("VERSION_CODENAME") or kv.get("UBUNTU_CODENAME") or ""
+        if not codename:
+            return None
+    except Exception:
+        return None
+    return codename
+
+
+def _apt_probe(url, timeout=4):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "exam-record-launcher/2.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read(128)
+            return 200 <= getattr(resp, "status", 200) < 400
+    except Exception:
+        return False
+
+
 def _install_docker_engine_linux(log=print):
     """Linux 服务器无运行时：通过系统包管理器安装 Docker Engine / Compose 插件。"""
     log("未检测到容器运行时，正在安装 Docker Engine（Linux 服务器标准方案）…")
@@ -462,12 +491,36 @@ def _install_docker_engine_linux(log=print):
         import tools_bootstrap
         if shutil.which("apt-get"):
             rc = tools_bootstrap._admin_live(["apt-get", "update"], log)
+            apt_prefix = ["apt-get"]
             if rc != 0:
-                return False
-            if tools_bootstrap._admin_live(["apt-get", "install", "-y", "docker.io"], log) != 0:
+                codename = _ubuntu_codename()
+                if codename:
+                    for base in ("https://mirrors.ustc.edu.cn/ubuntu/",
+                                 "https://mirrors.aliyun.com/ubuntu/",
+                                 "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"):
+                        if not _apt_probe(base + f"dists/{codename}/InRelease"):
+                            continue
+                        log(f"默认 apt 源不可用，改用国内镜像安装：{base}")
+                        src = Path("/tmp/exam_apt_mirror.list")
+                        empty = Path("/tmp/exam_apt_sourceparts")
+                        empty.mkdir(parents=True, exist_ok=True)
+                        src.write_text(
+                            f"deb {base} {codename} main restricted universe multiverse\n"
+                            f"deb {base} {codename}-updates main restricted universe multiverse\n"
+                            f"deb {base} {codename}-security main restricted universe multiverse\n",
+                            encoding="utf-8")
+                        apt_prefix = ["apt-get",
+                                      "-o", f"Dir::Etc::sourcelist={src}",
+                                      "-o", f"Dir::Etc::sourceparts={empty}"]
+                        rc = tools_bootstrap._admin_live(apt_prefix + ["update"], log)
+                        if rc == 0:
+                            break
+                if rc != 0:
+                    return False
+            if tools_bootstrap._admin_live(apt_prefix + ["install", "-y", "docker.io"], log) != 0:
                 return False
             # Compose v2 插件（不同发行版包名不同，失败不致命，启动器也会兼容 docker-compose）
-            tools_bootstrap._admin_live(["apt-get", "install", "-y", "docker-compose-v2"], log)
+            tools_bootstrap._admin_live(apt_prefix + ["install", "-y", "docker-compose-v2"], log)
             return True
         if shutil.which("dnf"):
             return tools_bootstrap._admin_live(["dnf", "install", "-y", "docker", "docker-compose"], log) == 0
