@@ -719,6 +719,21 @@ def run_on_start(log, manual=False):
         status["tools"] = check_tools()
         log("[更新] 工具检查异常：" + str(e)[:120])
 
+    # 采集硬依赖未就绪时不再继续安装/拉取 Docker 与镜像，交给 launcher 统一中止启动
+    missing_required = []
+    for req in ("ffmpeg", "ffprobe", "mediamtx"):
+        row = next((r for r in (status.get("tools") or []) if r.get("name") == req), None)
+        if not row or not row.get("ok") or not row.get("version"):
+            missing_required.append(req)
+    if missing_required:
+        msg = "启动已中止：必需组件未就绪：" + "、".join(missing_required)
+        status["docker"] = {"ok": False, "message": "已跳过（必需组件未就绪）"}
+        status["image"] = {"ok": False, "message": "已跳过（必需组件未就绪）"}
+        status["errors"].append(msg)
+        log("[错误] " + msg)
+        write_status(status)
+        return status
+
     dk = ensure_docker(cfg, log)
     status["docker"] = dk
     status["steps"].append(dk.get("message", ""))

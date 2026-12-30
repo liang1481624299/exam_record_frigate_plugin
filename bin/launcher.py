@@ -335,13 +335,14 @@ def _tool_log(msg):
         ui.note(text)
 
 
-def ensure_required_tools():
-    """启动硬门禁：必需工具未就绪时不允许继续启动。"""
-    try:
-        import tools_bootstrap
-        tools_bootstrap.ensure_all(log=_tool_log, names=["ffmpeg", "ffprobe", "mediamtx"])
-    except Exception as e:  # noqa: BLE001
-        ui.warn("必需工具检查异常：" + str(e)[:160])
+def ensure_required_tools(retry=True):
+    """启动硬门禁：必需工具未就绪时不允许继续启动。retry=False 时仅校验（更新步骤已尝试补齐）。"""
+    if retry:
+        try:
+            import tools_bootstrap
+            tools_bootstrap.ensure_all(log=_tool_log, names=["ffmpeg", "ffprobe", "mediamtx"])
+        except Exception as e:  # noqa: BLE001
+            ui.warn("必需工具检查异常：" + str(e)[:160])
     bad = _required_tools_bad()
     if bad:
         ui.error("启动已中止：必需组件未就绪：" + "、".join(bad))
@@ -431,7 +432,7 @@ def run_auto_update():
     tools = st.get("tools") or []
     missing_tools = [t.get("name") for t in tools if not t.get("ok")]
     if missing_tools:
-        ui.keyval("待补齐工具", "、".join(missing_tools) + "（采集/视频功能可能受影响）")
+        ui.keyval("待补齐工具", "、".join(missing_tools) + "（必需组件，启动将中止）")
     if st.get("restart_required"):
         ui.warn("代码已更新，本次启动后生效；如页面未刷新，请关闭窗口重新双击启动脚本")
     for msg in st.get("errors") or []:
@@ -525,21 +526,18 @@ def sync_frigate_admin_password():
 
 def cmd_start(args):
     ui.banner("考试录像控制台", "跨平台启动器 · exam_record_frigate_plugin")
+    tools_retry = True
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
         try:
             run_auto_update()
+            tools_retry = False
         except Exception as e:
             ui.warn("自动更新检查异常，继续启动：" + str(e)[:160])
     else:
         ui.step(1, 4, "跳过代码更新检查（EXAM_SKIP_UPDATE=1）")
-        try:
-            import tools_bootstrap
-            tools_bootstrap.ensure_all(log=_tool_log, names=["git", "ffmpeg", "ffprobe", "mediamtx"])
-        except Exception as e:  # noqa: BLE001
-            ui.warn("工具检查异常：" + str(e)[:120])
 
     # 启动硬门禁：FFmpeg/FFprobe/MediaMTX 任一未就绪都不得继续，避免无画面却显示启动成功
-    if not ensure_required_tools():
+    if not ensure_required_tools(retry=tools_retry):
         return 1
 
     skip_docker = ("--no-docker" in args) or os.environ.get("EXAM_SKIP_DOCKER") in ("1", "true", "True")

@@ -30,7 +30,10 @@ function Invoke-Download {
     }
     try {
         $ProgressPreference = 'Continue'
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
+        $iwr = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true; TimeoutSec = $TimeoutSec }
+        $px = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } else { '' }
+        if ($px) { $iwr.Proxy = $px }
+        Invoke-WebRequest @iwr
         return (Test-Path -LiteralPath $OutFile)
     } catch {
         Log ('下载失败: ' + $_.Exception.Message)

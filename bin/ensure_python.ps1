@@ -1,5 +1,5 @@
 ﻿# Portable Python bootstrap for Windows (no system install, no admin).
-# 国内 npmmirror 与 python.org 官方源并行测速，优先使用速度更快的源；
+# 国内 npmmirror 优先，python.org 官方源仅作为慢速兜底；
 # 支持 -Force 强制重新下载。
 param([switch]$Force)
 $ErrorActionPreference = 'Stop'
@@ -42,7 +42,10 @@ function Invoke-Download {
     }
     try {
         $ProgressPreference = 'Continue'
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
+        $iwr = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true; TimeoutSec = $TimeoutSec }
+        $px = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } else { '' }
+        if ($px) { $iwr.Proxy = $px }
+        Invoke-WebRequest @iwr
         return (Test-Path -LiteralPath $OutFile)
     } catch {
         Write-Warn2 ('下载失败：' + $_.Exception.Message)

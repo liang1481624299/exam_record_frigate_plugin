@@ -15,7 +15,10 @@ function Invoke-Download {
     }
     try {
         $ProgressPreference = 'Continue'
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
+        $iwr = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true; TimeoutSec = $TimeoutSec }
+        $px = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } else { '' }
+        if ($px) { $iwr.Proxy = $px }
+        Invoke-WebRequest @iwr
         return (Test-Path -LiteralPath $OutFile)
     } catch {
         Write-Host ('  ▲ 下载失败：' + $_.Exception.Message)
@@ -28,6 +31,8 @@ $Asset = "mediamtx_$($Version)_windows_amd64.zip"
 $Sources = @(
     @{ Name = '国内加速 gh-proxy.org'; Url = "https://gh-proxy.org/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
     @{ Name = '国内加速 gh-proxy.com'; Url = "https://gh-proxy.com/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
+    @{ Name = '国内加速 ghproxy.net'; Url = "https://ghproxy.net/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
+    @{ Name = '国内加速 ghfast.top'; Url = "https://ghfast.top/https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" },
     @{ Name = 'GitHub 官方源'; Url = "https://github.com/bluenviron/mediamtx/releases/download/$Version/$Asset" }
 )
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('exam_mtx_' + [guid]::NewGuid().ToString('N'))
@@ -40,7 +45,10 @@ foreach ($Source in $Sources) {
     try {
         $Reachable = $false
         try {
-            Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null
+            $hdr = @{ Uri = $Url; Method = 'Head'; UseBasicParsing = $true; TimeoutSec = 10 }
+            $px = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } else { '' }
+            if ($px) { $hdr.Proxy = $px }
+            Invoke-WebRequest @hdr | Out-Null
             $Reachable = $true
         } catch {
             Write-Host ("  · {0} 不可达，尝试下一个源…" -f $Name)

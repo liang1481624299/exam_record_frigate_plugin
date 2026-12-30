@@ -251,8 +251,9 @@ def _mingit_urls():
         ("清华 TUNA 镜像", f"https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
         ("南大 NJU 镜像", f"https://mirror.nju.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
         ("北外 BFSU 镜像", f"https://mirrors.bfsu.edu.cn/github-release/git-for-windows/git/LatestRelease/{base_name}"),
-        ("GitHub 直连", official),
-    ] + [(f"加速 {p.split('//')[1].split('/')[0]}", p + official) for p in GITHUB_PROXIES]
+    ] + [(f"加速 {p.split('//')[1].split('/')[0]}", p + official) for p in GITHUB_PROXIES] + [
+        ("GitHub 官方源（慢速兜底）", official),
+    ]
 
 
 def install_git_windows(force=False, log=print):

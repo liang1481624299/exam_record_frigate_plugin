@@ -37,7 +37,10 @@ function Get-File([string]$Name) {
                 if ($LASTEXITCODE -ne 0) { throw 'curl 下载失败' }
             } else {
                 $ProgressPreference = 'Continue'
-                Invoke-WebRequest -Uri $s.Url -OutFile $tmp -UseBasicParsing -TimeoutSec 300
+                $iwr = @{ Uri = $s.Url; OutFile = $tmp; UseBasicParsing = $true; TimeoutSec = 300 }
+                $px = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } else { '' }
+                if ($px) { $iwr.Proxy = $px }
+                Invoke-WebRequest @iwr
             }
             Expand-GzipFile $tmp $target
             Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
