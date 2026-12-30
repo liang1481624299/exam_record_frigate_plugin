@@ -163,6 +163,11 @@ def git_update(cfg, log):
     if gi.get("dirty"):
         info["message"] = "本地有未提交修改，跳过自动更新以免冲突"
         return info
+    old_full = ""
+    try:
+        old_full = run(["git", "rev-parse", "HEAD"], timeout=10, cwd=PROJECT_ROOT).stdout.strip()
+    except Exception:
+        pass
     urls = []
     if cfg.get("github_url"):
         urls.append(("GitHub", cfg["github_url"]))
@@ -186,7 +191,7 @@ def git_update(cfg, log):
             continue
         new = run(["git", "rev-parse", "FETCH_HEAD"], timeout=10, cwd=PROJECT_ROOT)
         new_commit = (new.stdout or "").strip()
-        if new_commit and new_commit != gi.get("commit"):
+        if new_commit and new_commit != old_full:
             m = run(["git", "merge", "--ff-only", "FETCH_HEAD"], timeout=20, cwd=PROJECT_ROOT)
             if m.returncode != 0:
                 errs.append(f"{name}: 无法快进合并：{(m.stderr or m.stdout or '').strip()[:160]}")
