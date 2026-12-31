@@ -133,7 +133,7 @@ def _version_of(path, args, pattern):
 
 def detect_version(name, path):
     if name in ("ffmpeg", "ffprobe"):
-        return _version_of(path, ["-version"], r"version\s+([0-9][0-9.\w-]*)")
+        return _version_of(path, ["-version"], r"version\s+n?([0-9][0-9.\w-]*)")
     if name == "git":
         return _version_of(path, ["--version"], r"version\s+([0-9][0-9.\w-]*)")
     if name == "mediamtx":

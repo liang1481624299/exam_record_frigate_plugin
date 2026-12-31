@@ -97,8 +97,20 @@ elif IS_MAC:
     FFPROBE = find_tool("ffprobe", "ffprobe-mac")
     MEDIAMTX = find_tool("mediamtx", "mediamtx-darwin-arm64", "mediamtx-darwin-amd64")
 else:
-    FFMPEG = find_tool("ffmpeg", "ffmpeg-linux")
-    FFPROBE = find_tool("ffprobe", "ffprobe-linux")
+    def _linux_prefer_system(name, fallback_names):
+        # Linux 桌面发行版自带的完整 FFmpeg 通常支持 PulseAudio 输入与 VAAPI 硬件编码；
+        # 便携静态版缺少 pulse 输入/VAAPI，因此有系统版时优先系统版，缺失时回退便携版。
+        cand = shutil.which(name)
+        if cand:
+            try:
+                if Path(cand).resolve() != (TOOLS / name).resolve():
+                    return cand
+            except Exception:
+                return cand
+        return find_tool(*fallback_names)
+
+    FFMPEG = _linux_prefer_system("ffmpeg", ("ffmpeg", "ffmpeg-linux"))
+    FFPROBE = _linux_prefer_system("ffprobe", ("ffprobe", "ffprobe-linux"))
     MEDIAMTX = find_tool("mediamtx", "mediamtx-linux-amd64")
 
 
@@ -1774,6 +1786,20 @@ def render_config(st, exam=None):
                                   exam_zone_block=zone_block)
 
 
+def _write_shared_file(path, text):
+    """原子写入共享目录文件：容器可能以 root 身份创建了目标文件，宿主机普通用户直接覆盖会 EACCES；
+    先写同目录临时文件再 os.replace，可替换 root 所有的旧文件且保持容器可读。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp." + str(os.getpid()))
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o644)
+    except Exception:
+        pass
+    os.replace(tmp, path)
+
+
 def sync_frigate_config(st, restart=True, idle=False):
     """写 config.yaml -> docker cp 到容器 -> 调 /api/restart"""
     if IS_MAC:
@@ -1783,8 +1809,7 @@ def sync_frigate_config(st, restart=True, idle=False):
     if CONFIG_YAML.exists():
         changed = CONFIG_YAML.read_text(encoding="utf-8") != text
     if changed:
-        CONF_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_YAML.write_text(text, encoding="utf-8")
+        _write_shared_file(CONFIG_YAML, text)
         cp = subprocess.run(["docker", "cp", str(CONFIG_YAML), f"frigate:/config/config.yaml"],
                             capture_output=True, creationflags=CREATE_NO_WINDOW)
         if cp.returncode != 0:
