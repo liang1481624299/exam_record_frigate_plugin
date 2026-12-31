@@ -204,6 +204,25 @@ def compose_cmd(hostnet=False):
     return cmd
 
 
+def detect_host_gateway_ipv4(img, env):
+    """解析 host-gateway 的 IPv4 地址。Docker Desktop 会同时给 host.docker.internal 注入 IPv6，
+    Frigate 内置 FFmpeg 会优先尝试不可达的 IPv6 而报 Network is unreachable；把 IPv4 显式写进
+    compose 的 extra_hosts 可保证 Windows/macOS/Linux 都由 IPv4 连到宿主机 MediaMTX。"""
+    try:
+        r = run(["docker", "run", "--rm", "--network", "bridge",
+                 "--add-host", "host.docker.internal:host-gateway",
+                 "--entrypoint", "/bin/sh", img, "-c",
+                 "getent ahostsv4 host.docker.internal 2>/dev/null | awk 'NR==1{print $1}'"],
+                timeout=30, env=env)
+        for line in (r.stdout or "").splitlines():
+            ip = line.strip()
+            if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", ip):
+                return ip
+    except Exception:
+        pass
+    return ""
+
+
 def compose_up(comp, env):
     """启动 Compose；若旧容器占用固定名 frigate，清理旧容器后重试（宿主机数据不受影响）。"""
     cmd = comp + ["up", "-d"]
@@ -659,6 +678,10 @@ def cmd_start(args):
             img_arch = "arm64" if docker_runtime.native_platform(runtime).endswith("arm64") else "amd64"
         env["DOCKER_DEFAULT_PLATFORM"] = "linux/" + img_arch
         ui.keyval("容器平台", env["DOCKER_DEFAULT_PLATFORM"])
+        gateway_ip = detect_host_gateway_ipv4(img, env)
+        env["FRIGATE_HOST_GATEWAY"] = gateway_ip or "host-gateway"
+        if gateway_ip:
+            ui.keyval("宿主机网关", gateway_ip)
         fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
         r = compose_up(comp, env)
         if r.returncode != 0:

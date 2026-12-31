@@ -8,7 +8,7 @@ services:
     stop_grace_period: 30s
     shm_size: "512mb"
     extra_hosts:
-      - "host.docker.internal:host-gateway"   # Linux 下容器访问宿主机（Windows/macOS 也兼容）
+      - "host.docker.internal:${FRIGATE_HOST_GATEWAY:-host-gateway}"   # launcher 会解析为纯 IPv4 网关，避免 FFmpeg 优先走不可达的 IPv6
     tmpfs:
       - /tmp/cache:size=1000000000
     ports:
