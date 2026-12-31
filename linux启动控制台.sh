@@ -37,22 +37,68 @@ elif [ -x "$ROOT/bin/tools/git/git" ]; then
 fi
 
 # 选择可用的 Python 3.8+：便携版优先，其次系统 python3
-PY=""
-for CAND in "bin/tools/python/bin/python3" "bin/tools/python/python3" "python3"; do
-  if [ -x "$CAND" ] || command -v "$CAND" >/dev/null 2>&1; then
-    if "$CAND" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
-      PY="$CAND"
-      break
+find_python() {
+  PY=""
+  for CAND in "bin/tools/python/bin/python3" "bin/tools/python/python3" "python3"; do
+    if [ -x "$CAND" ] || command -v "$CAND" >/dev/null 2>&1; then
+      if "$CAND" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+        PY="$CAND"
+        return 0
+      fi
     fi
-  fi
-done
+  done
+  return 1
+}
 
-if [ -z "$PY" ]; then
-  printf "  ${RED}✖${RESET} 未找到可用的 Python 3.8+。\n"
-  printf "  ${CYAN}◆${RESET} 请先安装 python3（例如：sudo apt-get install -y python3 或 sudo dnf install -y python3）。\n"
-  if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
-  exit 1
-fi
+find_python || {
+  printf "  ${CYAN}◆${RESET} 未找到可用的 Python 3.8+，尝试自动安装系统 Python3…\n"
+  SUDO=""
+  if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1; then
+    if sudo -n true >/dev/null 2>&1; then SUDO="sudo -n"; else SUDO="sudo"; fi
+  fi
+  if [ "$(id -u)" != "0" ] && [ -z "$SUDO" ]; then
+    printf "  ${RED}✖${RESET} 缺少 sudo，无法自动安装 Python3。\n"
+    if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
+    exit 1
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    $SUDO apt-get update >/dev/null 2>&1 || true
+    $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y python3 >/dev/null 2>&1 || true
+    if ! command -v python3 >/dev/null 2>&1 && [ -r /etc/os-release ]; then
+      . /etc/os-release
+      CODENAME="${VERSION_CODENAME:-}"
+      if [ -n "$CODENAME" ]; then
+        for BASE in "https://mirrors.ustc.edu.cn/ubuntu/" "https://mirrors.aliyun.com/ubuntu/" "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"; do
+          if curl -fsSL --max-time 4 "${BASE}dists/${CODENAME}/InRelease" >/dev/null 2>&1; then
+            SRC=/tmp/exam_apt_mirror.list
+            PARTS=/tmp/exam_apt_sourceparts
+            mkdir -p "$PARTS"
+            {
+              printf 'deb %s %s main restricted universe multiverse\n' "$BASE" "$CODENAME"
+              printf 'deb %s %s-updates main restricted universe multiverse\n' "$BASE" "$CODENAME"
+              printf 'deb %s %s-security main restricted universe multiverse\n' "$BASE" "$CODENAME"
+            } > "$SRC"
+            $SUDO apt-get -o "Dir::Etc::sourcelist=$SRC" -o "Dir::Etc::sourceparts=$PARTS" update >/dev/null 2>&1 || true
+            $SUDO DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Etc::sourcelist=$SRC" -o "Dir::Etc::sourceparts=$PARTS" install -y python3 >/dev/null 2>&1 || true
+            command -v python3 >/dev/null 2>&1 && break
+          fi
+        done
+      fi
+    fi
+  elif command -v dnf >/dev/null 2>&1; then
+    $SUDO dnf install -y python3 >/dev/null 2>&1 || true
+  elif command -v pacman >/dev/null 2>&1; then
+    $SUDO pacman -Sy --noconfirm python >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then
+    $SUDO apk add --no-cache python3 >/dev/null 2>&1 || true
+  fi
+  hash -r 2>/dev/null || true
+  find_python || {
+    printf "  ${RED}✖${RESET} 自动安装 Python3 失败，请手动安装 python3（例如：sudo apt-get install -y python3）。\n"
+    if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
+    exit 1
+  }
+}
 printf "  ${GREEN}✔${RESET} Python 已就绪：%s\n" "$("$PY" --version 2>&1)"
 
 # 预热 sudo 凭据：启动 docker 服务或安装系统包时会复用，避免中途反复输密码（不强制弹窗）

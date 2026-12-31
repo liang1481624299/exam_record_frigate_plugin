@@ -322,18 +322,17 @@ def start_runtime(log=print):
         rc, _, _ = run(["service", "docker", "start"], timeout=40)
         if rc == 0:
             return True
-        # 容器/无 systemd 环境兜底：直接后台启动 dockerd
+        # 容器/无 systemd 环境兜底：直接后台启动 dockerd（先默认，失败再用无桥接/VFS 兼容参数）
         dockerd = shutil.which("dockerd") or ("/usr/bin/dockerd" if Path("/usr/bin/dockerd").exists() else None)
         if dockerd:
-            log("未检测到 systemd，尝试直接后台启动 dockerd…")
             log_path = Path.home() / ".exam_dockerd.log"
-            cmd = [dockerd]
+            base_cmd = [dockerd]
             if os.geteuid() != 0:
                 sudo = shutil.which("sudo")
                 if sudo:
                     check = subprocess.run([sudo, "-n", "true"], capture_output=True, timeout=5)
                     if check.returncode == 0:
-                        cmd = [sudo, "-n", dockerd]
+                        base_cmd = [sudo, "-n", dockerd]
                     else:
                         try:
                             import elevate
@@ -341,14 +340,56 @@ def start_runtime(log=print):
                             pass
                         except Exception:
                             pass
-            try:
-                with open(log_path, "ab") as fp:
-                    subprocess.Popen(cmd, stdout=fp, stderr=fp, stdin=subprocess.DEVNULL,
-                                     start_new_session=True)
-                time.sleep(2)
+
+            def try_launch(extra_args, label):
+                cmd = base_cmd + list(extra_args)
+                log(f"未检测到 systemd，尝试直接后台启动 dockerd（{label}）…")
+                try:
+                    with open(log_path, "ab") as fp:
+                        subprocess.Popen(cmd, stdout=fp, stderr=fp, stdin=subprocess.DEVNULL,
+                                         start_new_session=True)
+                except Exception as e:  # noqa: BLE001
+                    log("直接启动 dockerd 失败：" + str(e)[:160])
+                    return False
+                for _ in range(6):
+                    time.sleep(1)
+                    if find_runtime():
+                        return True
+                    if Path("/var/run/docker.sock").exists() and _grant_docker_socket_access(log):
+                        return True
+                return False
+
+            if try_launch([], "默认"):
                 return True
-            except Exception as e:  # noqa: BLE001
-                log("直接启动 dockerd 失败：" + str(e)[:160])
+            # 无特权容器里默认 bridge/iptables 会被内核拒绝：关闭桥接与 iptables。
+            # 存储驱动优先 fuse-overlayfs（支持 /dev/fuse 且系统已装时），否则退回 vfs；
+            # vfs 会按层展开整份镜像，解压与容器启动都很慢。
+            base_compat = ["--bridge=none", "--iptables=false", "--ip6tables=false",
+                           "--feature", "containerd-snapshotter=false"]
+            home_free = shutil.disk_usage(str(Path.home())).free
+            var_free = shutil.disk_usage("/var/lib").free
+            use_home = home_free > var_free + 512 * 1024 * 1024
+            has_fuse = bool(shutil.which("fuse-overlayfs")) and Path("/dev/fuse").exists()
+            attempts = []
+            if has_fuse:
+                attempts.append(("fuse-overlayfs", Path.home() / ".exam_docker_overlay",
+                                 "容器兼容模式：no-bridge + fuse-overlayfs"))
+            attempts.append(("vfs", Path.home() / ".exam_docker_data",
+                             "容器兼容模式：no-bridge + vfs"))
+            for driver, home_root, label in attempts:
+                compat_args = ["--storage-driver=" + driver] + list(base_compat)
+                try:
+                    if use_home:
+                        mkdir_cmd = (base_cmd[:-1] if base_cmd and base_cmd[-1] == dockerd else []) + \
+                                    ["mkdir", "-p", str(home_root)]
+                        subprocess.run(mkdir_cmd, capture_output=True, timeout=10)
+                        compat_args = ["--data-root", str(home_root)] + compat_args
+                        log(f"使用 Docker 数据目录：{home_root}")
+                except Exception:
+                    pass
+                if try_launch(compat_args, label):
+                    return True
+            log("请查看日志：" + str(log_path))
         return False
 
     if IS_WIN:
@@ -490,37 +531,12 @@ def _install_docker_engine_linux(log=print):
     try:
         import tools_bootstrap
         if shutil.which("apt-get"):
-            rc = tools_bootstrap._admin_live(["apt-get", "update"], log)
-            apt_prefix = ["apt-get"]
-            if rc != 0:
-                codename = _ubuntu_codename()
-                if codename:
-                    for base in ("https://mirrors.ustc.edu.cn/ubuntu/",
-                                 "https://mirrors.aliyun.com/ubuntu/",
-                                 "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"):
-                        if not _apt_probe(base + f"dists/{codename}/InRelease"):
-                            continue
-                        log(f"默认 apt 源不可用，改用国内镜像安装：{base}")
-                        src = Path("/tmp/exam_apt_mirror.list")
-                        empty = Path("/tmp/exam_apt_sourceparts")
-                        empty.mkdir(parents=True, exist_ok=True)
-                        src.write_text(
-                            f"deb {base} {codename} main restricted universe multiverse\n"
-                            f"deb {base} {codename}-updates main restricted universe multiverse\n"
-                            f"deb {base} {codename}-security main restricted universe multiverse\n",
-                            encoding="utf-8")
-                        apt_prefix = ["apt-get",
-                                      "-o", f"Dir::Etc::sourcelist={src}",
-                                      "-o", f"Dir::Etc::sourceparts={empty}"]
-                        rc = tools_bootstrap._admin_live(apt_prefix + ["update"], log)
-                        if rc == 0:
-                            break
-                if rc != 0:
-                    return False
-            if tools_bootstrap._admin_live(apt_prefix + ["install", "-y", "docker.io"], log) != 0:
+            if not tools_bootstrap.apt_install_with_fallback(["docker.io"], log):
                 return False
             # Compose v2 插件（不同发行版包名不同，失败不致命，启动器也会兼容 docker-compose）
-            tools_bootstrap._admin_live(apt_prefix + ["install", "-y", "docker-compose-v2"], log)
+            tools_bootstrap.apt_install_with_fallback(["docker-compose-v2"], log)
+            # 无特权容器里改用 fuse-overlayfs 存储驱动（失败不致命，会自动退回 vfs）
+            tools_bootstrap.apt_install_with_fallback(["fuse-overlayfs"], log)
             return True
         if shutil.which("dnf"):
             return tools_bootstrap._admin_live(["dnf", "install", "-y", "docker", "docker-compose"], log) == 0
@@ -544,10 +560,48 @@ def install_docker_desktop(log=print):
     return False
 
 
+def _grant_docker_socket_access(log=print):
+    """Linux 下 Docker 由 root 启动时，让当前用户立即能访问 /var/run/docker.sock。"""
+    if not IS_LINUX or os.geteuid() == 0:
+        return False
+    sock = Path("/var/run/docker.sock")
+    if not sock.exists():
+        return False
+    if os.access(str(sock), os.R_OK | os.W_OK) and find_runtime():
+        return True
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return False
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    try:
+        check = subprocess.run([sudo, "-n", "true"], capture_output=True, timeout=5)
+        if check.returncode != 0:
+            return False
+        if user:
+            subprocess.run([sudo, "-n", "usermod", "-aG", "docker", user],
+                           capture_output=True, timeout=15)
+        # 当前会话尚未重新登录、拿不到新附加组；把 socket 所有者设为当前用户并保留 docker 组读写
+        subprocess.run([sudo, "-n", "chown", f"{user}:docker", str(sock)],
+                       capture_output=True, timeout=10)
+        subprocess.run([sudo, "-n", "chmod", "660", str(sock)],
+                       capture_output=True, timeout=10)
+        time.sleep(0.3)
+        ok = find_runtime() is not None
+        if ok:
+            log("已授予当前用户 Docker socket 访问权限（并加入 docker 组，重新登录后持续生效）")
+        return ok
+    except Exception:
+        return False
+
+
 def ensure_runtime(log=print, timeout=DEFAULT_TIMEOUT, auto_install=True):
     """总入口：发现 → 拉起已安装运行时 → 等待 → 都没有时安装官方 Docker Desktop / Engine。成功返回 info。"""
     ensure_path()
     info = find_runtime()
+    if not info and IS_LINUX:
+        # 守护进程可能已在运行，只是当前用户没有 socket 权限
+        if _grant_docker_socket_access(log):
+            info = find_runtime()
     if info:
         apply_runtime(info)
         return info

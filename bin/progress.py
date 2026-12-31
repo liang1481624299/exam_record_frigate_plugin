@@ -279,18 +279,24 @@ def _range_probe(url, timeout=30):
 
 
 def _fetch_range(url, part_path, start, end, timeout, on_bytes):
-    """下载单个字节区间，断线时从已写入位置重试。"""
+    """下载单个字节区间，断线或长时间无进展时从已写入位置重试。"""
     pos = start
     last_err = None
+    # 分片使用较短的单次读超时与尝试总时限，避免一个卡住的 TCP 连接把整个补齐流程挂住。
+    read_timeout = min(float(timeout or 30), 12.0)
+    attempt_limit = 45.0
     for attempt in range(4):
         try:
-            with _http_open(url, timeout=timeout,
+            with _http_open(url, timeout=read_timeout,
                             headers={"Range": f"bytes={pos}-{end}"}) as resp:
                 if getattr(resp, "status", 200) != 206:
                     raise IOError(f"服务器不支持分片（HTTP {getattr(resp, 'status', 200)}）")
+                started = time.monotonic()
                 with open(part_path, "r+b") as fp:
                     fp.seek(pos)
                     while pos <= end:
+                        if time.monotonic() - started > attempt_limit:
+                            raise TimeoutError("分片下载超时（长时间无足够进展）")
                         chunk = resp.read(64 * 1024)
                         if not chunk:
                             break

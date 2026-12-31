@@ -187,7 +187,7 @@ def wait_port(port, timeout=20, host="127.0.0.1"):
 COMPOSE_PROJECT = "bin"
 
 
-def compose_cmd():
+def compose_cmd(hostnet=False):
     r = run(["docker", "compose", "version"], timeout=15)
     if r.returncode == 0:
         base = ["docker", "compose"]
@@ -196,7 +196,12 @@ def compose_cmd():
         if r.returncode != 0:
             return None
         base = ["docker-compose"]
-    return base + ["-p", COMPOSE_PROJECT, "-f", str(ROOT / "docker-compose.yml")]
+    cmd = base + ["-p", COMPOSE_PROJECT, "-f", str(ROOT / "docker-compose.yml")]
+    if hostnet:
+        override = ROOT / "docker-compose.hostnet.yml"
+        if override.exists():
+            cmd += ["-f", str(override)]
+    return cmd
 
 
 def compose_up(comp, env):
@@ -656,6 +661,25 @@ def cmd_start(args):
         ui.keyval("容器平台", env["DOCKER_DEFAULT_PLATFORM"])
         fresh_frigate_db = not (ROOT / "data" / "config" / "frigate.db").exists()
         r = compose_up(comp, env)
+        if r.returncode != 0:
+            err_text = ((r.stderr or "") + "\n" + (r.stdout or "")).lower()
+            # 无特权容器里 dockerd 只能以 no-bridge 模式运行，无法创建 compose bridge 网络；
+            # 此时改用 host 网络模式（Frigate 直接监听宿主机端口），并让采集地址走 127.0.0.1。
+            if any(k in err_text for k in ("bridge", "netlink", "operation not permitted",
+                                           "failed to create network", "iptables")):
+                ui.warn("当前容器环境无法创建 bridge 网络，改用 host 网络模式重试…")
+                os.environ["EXAM_FRIGATE_RTSP_HOST"] = "127.0.0.1"
+                cfg = ROOT / "data" / "config" / "config.yaml"
+                try:
+                    if cfg.exists():
+                        txt = cfg.read_text(encoding="utf-8")
+                        txt = txt.replace("host.docker.internal", "127.0.0.1")
+                        cfg.write_text(txt, encoding="utf-8")
+                except Exception:
+                    pass
+                run(["docker", "rm", "-f", "frigate"], timeout=60)
+                comp = compose_cmd(hostnet=True)
+                r = compose_up(comp, env)
         if r.returncode != 0:
             ui.error("启动已中止：Frigate 容器启动失败")
             ui.info((r.stderr or r.stdout or "").strip()[-600:])

@@ -142,6 +142,11 @@ PORT = int(os.environ.get("EXAM_PORT", "8899"))
 CAMERA = "exam"
 RTSP_PORT = 18554
 RTSP_URL = f"rtsp://127.0.0.1:{RTSP_PORT}/{CAMERA}"
+# 无物理摄像头的云主机/CI 验收：设置 EXAM_FAKE_CAMERA=1 后使用 lavfi 合成音视频流，
+# 仍走 FFmpeg → MediaMTX → Frigate 的真实采集/录制/导出链路；生产环境不设置该变量。
+FAKE_CAMERA = os.environ.get("EXAM_FAKE_CAMERA") in ("1", "true", "True")
+# 容器为 host 网络或 rootless 时可通过该变量覆盖 Frigate 访问宿主机 RTSP 的地址
+FRIGATE_RTSP_HOST = os.environ.get("EXAM_FRIGATE_RTSP_HOST", "host.docker.internal")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 DEFAULT_SETTINGS = {
@@ -167,6 +172,16 @@ DEFAULT_SETTINGS = {
         "password": "admin12345678",
     },
 }
+if FAKE_CAMERA:
+    DEFAULT_SETTINGS.update({
+        "video_device": "fake",
+        "audio_device": "fake",
+        "audio_enabled": True,
+        "width": 1280,
+        "height": 720,
+        "fps": 15,
+        "bitrate_mbps": 2,
+    })
 
 _lock = threading.RLock()
 _capture_desired = False
@@ -507,7 +522,13 @@ def build_capture_args(st, encoder=None, default_format=False, with_audio=None, 
         args += ["-vaapi_device", "/dev/dri/renderD128"]
     has_audio = bool(audio_dev)
 
-    if IS_WIN and mf_size:
+    if FAKE_CAMERA and str(st.get("video_device")) == "fake":
+        # 合成测试源：仍通过 FFmpeg 推 RTSP 到 MediaMTX，后续采集/录制/导出链路与真实摄像头一致
+        args += ["-re", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={fps}"]
+        if audio_dev:
+            args += ["-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]
+            args += ["-map", "0:v:0", "-map", "1:a:0"]
+    elif IS_WIN and mf_size:
         mw, mh = int(mf_size[0]), int(mf_size[1])
         # 提高输入线程队列：默认 8 帧（约 0.27 秒）在编码器/音频输入抖动时会
         # 反压到 mfcap 的 stdout，导致取帧回调被阻塞甚至采集进程退出。
@@ -1293,6 +1314,8 @@ def list_video_formats(device):
 
 # ---- Linux: V4L2 + PulseAudio ----
 def list_v4l2_formats(node):
+    if FAKE_CAMERA:
+        return [{"codec": "nv12", "width": 1280, "height": 720, "fps": 15}]
     out = _run_cmd(["v4l2-ctl", "-d", node, "--list-formats-ext"], timeout=45)
     fmts, seen = [], set()
     codec, size = None, None
@@ -1321,6 +1344,9 @@ def list_v4l2_formats(node):
 
 
 def list_v4l2_cameras():
+    if FAKE_CAMERA:
+        return [{"id": "fake", "name": "Synthetic Camera", "label": "Synthetic Camera · 合成测试画面",
+                 "formats": [{"codec": "nv12", "width": 1280, "height": 720, "fps": 15}]}]
     cams = []
     sysdir = Path("/sys/class/video4linux")
     if not sysdir.exists():
@@ -1551,7 +1577,12 @@ def enumerate_cameras(force=False):
         else:
             cams = list_v4l2_cameras()
             auds = list_pulse_sources()
-            if tcp_open(8098):
+            if FAKE_CAMERA:
+                cams = [{"id": "fake", "name": "Synthetic Camera", "label": "Synthetic Camera · 合成测试画面",
+                         "formats": [{"codec": "nv12", "width": 1280, "height": 720, "fps": 15}]}]
+                if "fake" not in auds:
+                    auds.insert(0, "fake")
+            elif tcp_open(8098):
                 # 本机 USB 音频桥（如 ArchBook 的 exam-audio-daemon，raw s16le 32k 2ch）
                 auds.append("tcp://127.0.0.1:8098")
             diag = _generic_diag(
@@ -1564,6 +1595,8 @@ def enumerate_cameras(force=False):
 
 
 def _quick_device_names():
+    if FAKE_CAMERA:
+        return {"fake"}, {"fake"}
     if IS_WIN:
         vids, auds = list_dshow_devices()
         return set(vids), set(auds)
@@ -1650,7 +1683,7 @@ cameras:
     enabled: true
     ffmpeg:
       inputs:
-        - path: rtsp://host.docker.internal:{rtsp_port}/exam
+        - path: rtsp://{rtsp_host}:{rtsp_port}/exam
           input_args: preset-rtsp-generic
           roles:
             - detect
@@ -1736,7 +1769,7 @@ def render_config(st, exam=None):
         exam = session_exam_mode()
     # 考试期间/结束时导出前：连续 3 天保留，保证整场每一秒都在；空闲时只保留人物事件前后 10 秒（3 天）
     zone_block = load_existing_exam_zone_block() or DEFAULT_EXAM_ZONE_BLOCK
-    return CONFIG_TEMPLATE.format(rtsp_port=RTSP_PORT, width=dw, height=dh,
+    return CONFIG_TEMPLATE.format(rtsp_host=FRIGATE_RTSP_HOST, rtsp_port=RTSP_PORT, width=dw, height=dh,
                                   continuous_days=3 if exam else 0,
                                   exam_zone_block=zone_block)
 

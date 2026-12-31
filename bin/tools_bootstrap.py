@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -424,6 +425,64 @@ def _admin_live(cmd, log=print):
         return 1
 
 
+def _ubuntu_codename():
+    try:
+        for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+            if line.startswith("VERSION_CODENAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+            if line.startswith("UBUNTU_CODENAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except Exception:
+        pass
+    return ""
+
+
+def _ubuntu_mirror_prefix(base, codename):
+    src = Path("/tmp/exam_apt_mirror.list")
+    empty = Path("/tmp/exam_apt_sourceparts")
+    empty.mkdir(parents=True, exist_ok=True)
+    src.write_text(
+        f"deb {base} {codename} main restricted universe multiverse\n"
+        f"deb {base} {codename}-updates main restricted universe multiverse\n"
+        f"deb {base} {codename}-security main restricted universe multiverse\n",
+        encoding="utf-8")
+    return ["apt-get",
+            "-o", f"Dir::Etc::sourcelist={src}",
+            "-o", f"Dir::Etc::sourceparts={empty}"]
+
+
+def apt_install_with_fallback(packages, log=print):
+    """apt 安装：先用默认源，失败时依次切换中科大/阿里云/清华镜像重试。"""
+    if isinstance(packages, str):
+        packages = [packages]
+    if not shutil.which("apt-get"):
+        return False
+    def try_install(prefix):
+        return _admin_live(prefix + ["install", "-y"] + list(packages), log) == 0
+
+    _admin_live(["apt-get", "update"], log)
+    if try_install(["apt-get"]):
+        return True
+    codename = _ubuntu_codename()
+    if not codename:
+        return False
+    for base in ("https://mirrors.ustc.edu.cn/ubuntu/",
+                 "https://mirrors.aliyun.com/ubuntu/",
+                 "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"):
+        try:
+            with urllib.request.urlopen(base + f"dists/{codename}/InRelease", timeout=4) as resp:
+                if getattr(resp, "status", 200) >= 400:
+                    continue
+        except Exception:
+            continue
+        log(f"默认 apt 源不可用，改用国内镜像安装：{base}")
+        prefix = _ubuntu_mirror_prefix(base, codename)
+        _admin_live(prefix + ["update"], log)
+        if try_install(prefix):
+            return True
+    return False
+
+
 def install_system_tool(name, log=print):
     """ffmpeg / git 缺失时尝试系统包管理器；返回是否安装成功。"""
     if IS_MAC:
@@ -441,8 +500,7 @@ def install_system_tool(name, log=print):
     if IS_LINUX:
         pkg = "ffmpeg" if name in ("ffmpeg", "ffprobe") else "git"
         if shutil.which("apt-get"):
-            return _admin_live(["apt-get", "update"], log) == 0 and \
-                _admin_live(["apt-get", "install", "-y", pkg], log) == 0
+            return apt_install_with_fallback(pkg, log)
         if shutil.which("dnf"):
             return _admin_live(["dnf", "install", "-y", pkg], log) == 0
         if shutil.which("pacman"):
