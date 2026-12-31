@@ -161,16 +161,54 @@ class MfCap
 
             reader = WaitOp(cap.CreateFrameReaderAsync(pick.Source));
             var stdout = Console.OpenStandardOutput();
-            byte[] buf = null;
             long lastTicks = -1;
             bool sawFrame = false;
             string cbErr = null;
-            var writeLock = new object();
-            int frameBusy = 0; int evCount=0, nullCount=0, sameCount=0, writeCount=0, skipBusy=0;
+            int frameBusy = 0; int evCount=0, nullCount=0, sameCount=0, writeCount=0, skipBusy=0, dropCount=0;
             var lastFrame = System.Diagnostics.Stopwatch.StartNew();
+            // 取帧回调和 stdout 写入解耦：下游 FFmpeg 输入队列偶发阻塞时，
+            // 回调里直接 stdout.Write 会阻塞 Media Foundation 线程并让上层误判“摄像头无帧”退出。
+            // 这里用固定数量的缓冲区和写线程，队列满时丢帧但不阻塞取帧。
+            const int QCAP = 32;
+            var qLock = new object();
+            var freeBufs = new Queue<byte[]>();
+            var readyBufs = new Queue<byte[]>();
+            bool writerDone = false;
+            var writer = new Thread(() =>
+            {
+                while (true)
+                {
+                    byte[] wb = null;
+                    lock (qLock)
+                    {
+                        while (readyBufs.Count == 0 && !writerDone) Monitor.Wait(qLock);
+                        if (readyBufs.Count == 0 && writerDone) break;
+                        wb = readyBufs.Dequeue();
+                    }
+                    try
+                    {
+                        stdout.Write(wb, 0, wb.Length);
+                        stdout.Flush();
+                        Interlocked.Increment(ref writeCount);
+                    }
+                    catch (IOException)
+                    {
+                        lock (qLock) { cbErr = "__eof__"; writerDone = true; Monitor.PulseAll(qLock); }
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (qLock) { cbErr = ex.Message; writerDone = true; Monitor.PulseAll(qLock); }
+                        break;
+                    }
+                    lock (qLock) { freeBufs.Enqueue(wb); }
+                }
+            });
+            writer.IsBackground = true;
+            writer.Start();
             reader.FrameArrived += (sender, evArgs) =>
             {
-                // 上一次取帧/写管道尚未结束时，不能再并发调用 TryAcquireLatestFrame（会导致底层访问冲突崩溃）
+                // 上一次取帧尚未结束时，不能再并发调用 TryAcquireLatestFrame（会导致底层访问冲突崩溃）
                 Interlocked.Increment(ref evCount); if (Interlocked.CompareExchange(ref frameBusy, 1, 0) != 0) { Interlocked.Increment(ref skipBusy); return; }
                 try
                 {
@@ -186,34 +224,45 @@ class MfCap
                         if (fmt == null || !string.Equals(fmt.Subtype, "NV12", StringComparison.OrdinalIgnoreCase))
                             throw new Exception("unexpected frame format: " + (fmt == null ? "null" : fmt.Subtype));
                         int len = (int)bmf.Buffer.Length;
-                        lock (writeLock)
+                        int expect = pick.Width * pick.Height * 3 / 2;
+                        if (len != expect)
+                            throw new Exception("unexpected NV12 frame length " + len + " (expected " + expect + ")");
+                        sawFrame = true;
+                        lastFrame.Restart();
+                        byte[] buf = null;
+                        lock (qLock)
                         {
-                            if (buf == null || buf.Length != len)
+                            if (freeBufs.Count > 0)
                             {
-                                int expect = pick.Width * pick.Height * 3 / 2;
-                                if (len != expect)
-                                    throw new Exception("unexpected NV12 frame length " + len + " (expected " + expect + ")");
+                                buf = freeBufs.Dequeue();
+                                if (buf.Length != len) buf = new byte[len];
+                            }
+                            else if (readyBufs.Count < QCAP)
+                            {
                                 buf = new byte[len];
+                            }
+                            else
+                            {
+                                Interlocked.Increment(ref dropCount);
+                                return;
                             }
                             using (var dr = DataReader.FromBuffer(bmf.Buffer))
                             {
                                 dr.ReadBytes(buf);
                             }
-                            stdout.Write(buf, 0, len);
-                            stdout.Flush();
+                            readyBufs.Enqueue(buf);
+                            Monitor.Pulse(qLock);
                         }
-                        Interlocked.Increment(ref writeCount); sawFrame = true;
-                        lastFrame.Restart();
                     }
                 }
                 catch (IOException)
                 {
                     // 下游 FFmpeg 退出（管道已关闭），正常结束
-                    cbErr = "__eof__";
+                    lock (qLock) { cbErr = "__eof__"; writerDone = true; Monitor.PulseAll(qLock); }
                 }
                 catch (Exception ex)
                 {
-                    cbErr = ex.Message;
+                    lock (qLock) { cbErr = ex.Message; writerDone = true; Monitor.PulseAll(qLock); }
                 }
                 finally
                 {
@@ -226,15 +275,19 @@ class MfCap
             while (true)
             {
                 Thread.Sleep(50);
-                if (cbErr != null)
+                string errNow;
+                lock (qLock) { errNow = cbErr; }
+                if (errNow != null)
                 {
-                    if (cbErr == "__eof__") break;
-                    throw new Exception(cbErr);
+                    if (errNow == "__eof__") break;
+                    throw new Exception(errNow);
                 }
                 if ((!sawFrame && lastFrame.ElapsedMilliseconds > 15000) ||
                     (sawFrame && lastFrame.ElapsedMilliseconds > 10000))
-                    throw new Exception("timeout waiting for camera frame (ev=" + evCount + " null=" + nullCount + " same=" + sameCount + " write=" + writeCount + " busy=" + skipBusy + ")");
+                    throw new Exception("timeout waiting for camera frame (ev=" + evCount + " null=" + nullCount + " same=" + sameCount + " write=" + writeCount + " drop=" + dropCount + " busy=" + skipBusy + ")");
             }
+            lock (qLock) { writerDone = true; Monitor.PulseAll(qLock); }
+            writer.Join(500);
             WaitAction(reader.StopAsync());
             cap.Dispose();
             return 0;

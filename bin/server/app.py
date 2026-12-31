@@ -40,6 +40,8 @@ IS_LINUX = sys.platform.startswith("linux")
 ROOT = Path(__file__).resolve().parent.parent   # bin/：运行必需的程序与工具
 PROJECT_ROOT = ROOT.parent                      # 仓库根目录
 TOOLS = ROOT / "tools"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def ensure_docker_path():
@@ -505,10 +507,14 @@ def build_capture_args(st, encoder=None, default_format=False, with_audio=None, 
 
     if IS_WIN and mf_size:
         mw, mh = int(mf_size[0]), int(mf_size[1])
-        args += ["-f", "rawvideo", "-pix_fmt", "nv12",
+        # 提高输入线程队列：默认 8 帧（约 0.27 秒）在编码器/音频输入抖动时会
+        # 反压到 mfcap 的 stdout，导致取帧回调被阻塞甚至采集进程退出。
+        args += ["-thread_queue_size", "64",
+                 "-f", "rawvideo", "-pix_fmt", "nv12",
                  "-video_size", f"{mw}x{mh}", "-framerate", str(fps), "-i", "pipe:0"]
         if audio_dev:
-            args += ["-f", "dshow", "-rtbufsize", "64M", "-i", f"audio={audio_dev}"]
+            args += ["-thread_queue_size", "1024",
+                     "-f", "dshow", "-rtbufsize", "64M", "-i", f"audio={audio_dev}"]
             args += ["-map", "0:v:0", "-map", "1:a:0"]
     elif IS_WIN:
         args += ["-f", "dshow", "-rtbufsize", "512M"]
@@ -597,6 +603,15 @@ def load_capture_status():
     except Exception:
         pass
     return {}
+
+
+def _rotate_capture_log():
+    """每次重启采集前保留上一份采集日志，方便事后定位采集掉线原因。"""
+    try:
+        if CAPTURE_LOG.exists() and CAPTURE_LOG.stat().st_size > 0:
+            shutil.copy2(str(CAPTURE_LOG), str(DATA_DIR / "capture.prev.log"))
+    except Exception:
+        pass
 
 
 def _mediamtx_log_pos():
@@ -761,9 +776,10 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
             if enc in bad:
                 continue
             stop_capture(disable_watchdog=False)
-            time.sleep(1.0)
+            time.sleep(0.3)
             log_pos = _mediamtx_log_pos()
             try:
+                _rotate_capture_log()
                 mf_err = open(CAPTURE_LOG, "wb")
                 mf = subprocess.Popen(
                     [helper, "--device", str(st.get("video_device")),
@@ -932,6 +948,7 @@ def start_capture(st=None):
                 tried_any = True
                 stop_capture(disable_watchdog=False)
                 time.sleep(0.6)
+                _rotate_capture_log()
                 log = open(CAPTURE_LOG, "wb")   # 每次启动清空旧日志，避免旧报错干扰
                 args = build_capture_args(st, encoder=enc, default_format=fmt_round,
                                           with_audio=use_audio)
@@ -1075,7 +1092,7 @@ def capture_watchdog():
                         time.sleep(min(2 + _capture_restart_attempts * 2, 10))
         except Exception:
             pass
-        time.sleep(2.5)
+        time.sleep(0.8)
 
 
 def read_log_tail(path, lines=8):
@@ -2937,6 +2954,116 @@ def batch_create(body):
         return {"ok": True, "batch": batch}
 
 
+_frigate_watchdog_busy = False
+_frigate_watchdog_log = DATA_DIR / "frigate_watchdog.log"
+
+
+def _log_frigate_watchdog(msg):
+    try:
+        with open(_frigate_watchdog_log, "a", encoding="utf-8") as fp:
+            fp.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _frigate_port_open(timeout=2.0):
+    try:
+        with socket.create_connection(("127.0.0.1", 8971), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _docker_engine_ok():
+    try:
+        r = subprocess.run(["docker", "info"], capture_output=True, timeout=12,
+                           creationflags=CREATE_NO_WINDOW)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _start_frigate_container():
+    """容器运行时已就绪时，优先拉起已存在的 frigate 容器；不存在则用 compose 重建。"""
+    try:
+        r = subprocess.run(["docker", "ps", "-aq", "-f", "name=^/frigate$"],
+                           capture_output=True, text=True, timeout=15,
+                           creationflags=CREATE_NO_WINDOW)
+        cid = (r.stdout or "").strip().splitlines()
+        if cid:
+            r2 = subprocess.run(["docker", "start", cid[0]], capture_output=True, text=True,
+                                timeout=60, creationflags=CREATE_NO_WINDOW)
+            if r2.returncode == 0:
+                return True
+        img = "docker.cnb.cool/frigate-cn/frigate:stable"
+        env = os.environ.copy()
+        env["FRIGATE_IMAGE"] = img
+        r3 = subprocess.run(["docker", "compose", "-p", "bin", "-f", str(ROOT / "docker-compose.yml"),
+                             "up", "-d"], capture_output=True, text=True, timeout=180,
+                            cwd=str(PROJECT_ROOT), env=env, creationflags=CREATE_NO_WINDOW)
+        return r3.returncode == 0
+    except Exception:
+        return False
+
+
+def ensure_frigate_recovered(max_wait=180):
+    """Frigate 8971 不可达时自动恢复：Docker Desktop 挂了先拉起运行时，再启动 frigate 容器。"""
+    if _frigate_port_open():
+        return True
+    if not _docker_engine_ok():
+        _log_frigate_watchdog("Docker 引擎不可用，尝试自动拉起容器运行时")
+        try:
+            import docker_runtime
+            docker_runtime.ensure_runtime(log=lambda m: _log_frigate_watchdog(str(m)),
+                                          timeout=max_wait, auto_install=False)
+        except Exception as e:
+            _log_frigate_watchdog("拉起容器运行时异常：" + str(e)[:200])
+    if _docker_engine_ok():
+        if _start_frigate_container():
+            _log_frigate_watchdog("已提交启动 Frigate 容器，等待 8971 就绪")
+        else:
+            _log_frigate_watchdog("启动 Frigate 容器失败")
+    else:
+        _log_frigate_watchdog("Docker 引擎仍不可用，稍后重试")
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if _frigate_port_open():
+            _log_frigate_watchdog("Frigate 8971 已恢复")
+            return True
+        time.sleep(2)
+    return False
+
+
+def frigate_watchdog():
+    """后台监控 Frigate 存活，Docker/WSL 意外退出时自动拉起，避免控制台与导出不可用。"""
+    global _frigate_watchdog_busy
+    down_since = 0.0
+    last_try = 0.0
+    while True:
+        try:
+            if _frigate_port_open():
+                if down_since:
+                    _log_frigate_watchdog("Frigate 已恢复正常")
+                down_since = 0.0
+            else:
+                now = time.time()
+                if not down_since:
+                    down_since = now
+                if not _frigate_watchdog_busy and now - down_since >= 20 and now - last_try >= 60:
+                    _frigate_watchdog_busy = True
+                    last_try = now
+                    try:
+                        _log_frigate_watchdog("检测到 Frigate 不可达超过 20 秒，开始自动恢复")
+                        ok = ensure_frigate_recovered()
+                        if not ok:
+                            down_since = time.time()
+                    finally:
+                        _frigate_watchdog_busy = False
+        except Exception:
+            pass
+        time.sleep(8)
+
+
 def start_batch_worker():
     global _batch_thread
     with _batch_thread_lock:
@@ -3042,6 +3169,19 @@ def process_batch_item(it):
     it["old_files"] = []
 
 
+def _is_transient_export_error(msg):
+    low = str(msg or "").lower()
+    hints = (
+        "actively refused", "connection refused", "urlopen error", "timed out",
+        "timeout", "connection reset", "remote end closed", "temporarily unavailable",
+        "name or service not known", "winerror 10061", "winerror 10054",
+        "frigate 返回 0", "frigate 返回 500", "frigate 返回 502",
+        "frigate 返回 503", "frigate 返回 504", "bad gateway",
+        "service unavailable", "gateway timeout",
+    )
+    return any(h in low for h in hints)
+
+
 def batch_worker():
     while True:
         b = load_batch()
@@ -3068,17 +3208,38 @@ def batch_worker():
         for it in b["items"]:
             if it["status"] == "done":
                 continue
-            it["status"] = "running"
-            it["error"] = None
+            retry_started = time.time()
+            retries = 0
+            while True:
+                it["status"] = "running"
+                it["error"] = None
+                save_batch(b)
+                try:
+                    process_batch_item(it)
+                    it["status"] = "done"
+                    update_manifest_for_item(it, b)
+                    break
+                except Exception as e:
+                    msg = str(e)
+                    # Docker/Frigate 短暂退出或重启不应把考生直接记为导出失败：
+                    # 20 分钟内自动重试，配合 frigate_watchdog 恢复容器。
+                    if _is_transient_export_error(msg) and time.time() - retry_started < 1200:
+                        retries += 1
+                        it["status"] = "pending"
+                        it["error"] = f"Frigate 暂时不可用，自动重试第 {retries} 次：{msg[:220]}"
+                        save_batch(b)
+                        time.sleep(5)
+                        nb = load_batch()
+                        if not nb or nb.get("id") != batch_id:
+                            aborted = True
+                            break
+                        continue
+                    it["status"] = "failed"
+                    it["error"] = msg[:300]
+                    break
             save_batch(b)
-            try:
-                process_batch_item(it)
-                it["status"] = "done"
-                update_manifest_for_item(it, b)
-            except Exception as e:
-                it["status"] = "failed"
-                it["error"] = str(e)[:300]
-            save_batch(b)
+            if aborted:
+                break
             nb = load_batch()
             if not nb or nb.get("id") != batch_id:
                 aborted = True
@@ -3912,11 +4073,11 @@ def session_recording_gaps(start, end, pause_ranges=None):
                     covered += cb - ca
             cursor = ra
             for a, b in pieces:
-                if a - cursor > 15:
+                if a - cursor > 3:
                     gaps.append({"start": int(cursor), "end": int(a), "duration": int(a - cursor)})
                 cursor = max(cursor, b)
             tail = rb - cursor
-            tail_limit = 25 if abs(rb - end) < 0.01 else 15
+            tail_limit = 5 if abs(rb - end) < 0.01 else 3
             if tail > tail_limit:
                 gaps.append({"start": int(cursor), "end": int(rb), "duration": int(tail)})
         active_total = max(0.01, sum(b - a for a, b in active_ranges))
@@ -3999,6 +4160,15 @@ def build_report_data():
                 issues.append({"level": "bad", "text": f"第 {it['index']} 段文件缺失：{it.get('final_name')}"})
             if it["status"] == "done" and it.get("has_audio") is False and settings.get("audio_enabled"):
                 issues.append({"level": "warn", "text": f"第 {it['index']} 段无音轨：{it.get('final_name')}"})
+            if it["status"] == "done" and it.get("source") == "frigate" and it.get("duration") is not None:
+                try:
+                    exp = float(it["end"]) - float(it["start"])
+                    got = float(it["duration"])
+                    if exp > 0 and exp - got > 2.0:
+                        issues.append({"level": "bad", "text":
+                            f"第 {it['index']} 段导出时长 {got:.1f} 秒，比考生段应有时长 {exp:.0f} 秒少 {exp - got:.1f} 秒（录像缺段）"})
+                except Exception:
+                    pass
     done = sum(1 for x in items if x["status"] == "done")
     failed = sum(1 for x in items if x["status"] == "failed")
     no_audio = sum(1 for x in items if x["status"] == "done" and x.get("has_audio") is False)
@@ -4057,7 +4227,7 @@ def report_html(download=False):
             f"{fmt_ts(g['start'])[-8:]}–{fmt_ts(g['end'])[-8:]}（{g['duration']} 秒）"
             for g in d["gap_info"]["gaps"]) + "</p>"
     elif d.get("gap_info", {}).get("coverage_pct") is not None:
-        gaps_html = f"<p class='ok'>时间轴覆盖 {d['gap_info']['coverage_pct']}%，未发现超过 15 秒的录像缺段。</p>"
+        gaps_html = f"<p class='ok'>时间轴覆盖 {d['gap_info']['coverage_pct']}%，未发现超过 3 秒的录像缺段。</p>"
     css = """
     *{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#0f172a;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:13px;line-height:1.55}
     .wrap{max-width:1180px;margin:0 auto;padding:24px}.card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:20px 22px;margin-bottom:14px;box-shadow:0 8px 24px rgba(15,23,42,.05)}
@@ -4088,7 +4258,7 @@ def report_html(download=False):
     </div>
     <div class="card"><h2>整场录像文件</h2><table><thead><tr><th>类型</th><th>文件名</th><th>大小(MB)</th><th>时长(秒)</th><th>SHA256</th><th>状态</th></tr></thead><tbody>{full_rows or '<tr><td colspan="6" class="warn">未找到整场录像文件</td></tr>'}</tbody></table></div>
     <div class="card"><h2>考生段与手动素材</h2><table><thead><tr><th>#</th><th>来源</th><th>起止时间</th><th>时长</th><th>音轨</th><th>序号/姓名</th><th>对号</th><th>考试状态</th><th>导出</th><th>文件名</th><th>MB</th><th>SHA256</th></tr></thead><tbody>{item_rows or '<tr><td colspan="12" class="warn">还没有导出批次</td></tr>'}</tbody></table></div>
-    <div class="card"><h2>校验说明</h2><div class="sub">SHA256 用于核对导出文件是否被修改；导出文件默认只读。时间轴缺段检测阈值为 15 秒，检测基于 Frigate 录像片段记录；考试中手动暂停自动录像的时间段不计入缺段，但会在问题列表中注明。如对分段起止时间或考生信息有疑问，请到「人工校对页」修改并重新导出后再打印本报告。</div></div>
+    <div class="card"><h2>校验说明</h2><div class="sub">SHA256 用于核对导出文件是否被修改；导出文件默认只读。时间轴缺段检测阈值为 3 秒，检测基于 Frigate 录像片段记录；考试中手动暂停自动录像的时间段不计入缺段，但会在问题列表中注明。如对分段起止时间或考生信息有疑问，请到「人工校对页」修改并重新导出后再打印本报告。</div></div>
     </div></body></html>"""
     return body, d
 
@@ -4179,7 +4349,9 @@ def _archive_previous_exports():
         return
     if not items:
         return
-    base = DATA_DIR / "previous_runs"
+    # 归档目录必须与导出目录在同一卷：同卷只需重命名（毫秒级），不会在启动时
+    # 跨盘复制几 GB 录像把控制台启动拖到超过启动器 25 秒等待上限。
+    base = dst.parent / ".previous_runs"
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     arch = base / ts / "exports"
     n = 1
@@ -4187,18 +4359,25 @@ def _archive_previous_exports():
         arch = base / f"{ts}_{n}" / "exports"
         n += 1
     arch.mkdir(parents=True, exist_ok=True)
-    for p in items:
-        try:
-            shutil.move(str(p), str(arch / p.name))
-        except Exception:
-            # 归档失败时至少不要让它出现在本次已保存列表里
+
+    def _move_all():
+        for p in items:
             try:
-                if p.is_dir():
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
-                    remove_file_safe(p)
+                shutil.move(str(p), str(arch / p.name))
             except Exception:
-                pass
+                # 归档失败时至少不要让它出现在本次已保存列表里
+                try:
+                    if p.is_dir():
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        remove_file_safe(p)
+                except Exception:
+                    pass
+
+    # 正常情况下同卷重命名非常快；即使是慢盘/网络盘，也不能阻塞控制台监听启动。
+    t = threading.Thread(target=_move_all, daemon=True)
+    t.start()
+    t.join(timeout=1.5)
 
 
 def reset_runtime_state_on_boot():
@@ -4942,6 +5121,10 @@ def main():
     SERVER_BOOT_TS = int(time.time())
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "server.pid").write_text(str(os.getpid()))
+    # 先绑定监听端口再重置运行状态：启动器等端口就绪（25 秒上限）不能
+    # 被清理/归档历史录像阻塞；serve_forever 在状态复位完成后才开始接收请求。
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"[frigate-exam] listening http://127.0.0.1:{PORT}", flush=True)
     try:
         reset_runtime_state_on_boot()
     except Exception:
@@ -4949,6 +5132,7 @@ def main():
     threading.Thread(target=export_watcher, daemon=True).start()
     threading.Thread(target=enum_watcher, daemon=True).start()
     threading.Thread(target=capture_watchdog, daemon=True).start()
+    threading.Thread(target=frigate_watchdog, daemon=True).start()
     threading.Thread(target=sleep_guard_thread, daemon=True).start()
     threading.Thread(target=disk_guard_thread, daemon=True).start()
     try:
@@ -4957,8 +5141,6 @@ def main():
             start_batch_worker()   # 断点续跑：重启后自动接着导出未完成/失败的批次
     except Exception:
         pass
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"[frigate-exam] listening http://127.0.0.1:{PORT}")
     srv.serve_forever()
 
 
