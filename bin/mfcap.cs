@@ -153,7 +153,11 @@ class MfCap
                 cap.Dispose();
                 return 0;
             }
+            // 实际采集只打开设备一次：把最终选定的尺寸先写给上层，供 FFmpeg 构造 rawvideo 输入。
+            Console.Error.WriteLine("MFSIZE " + pick.Width + " " + pick.Height);
+            Console.Error.Flush();
             Console.Error.WriteLine("mfcap: opened " + pick.FriendlyName.Trim() + " " + pick.Width + "x" + pick.Height + " src=" + pick.SourceSubtype);
+            Console.Error.Flush();
 
             reader = WaitOp(cap.CreateFrameReaderAsync(pick.Source));
             var stdout = Console.OpenStandardOutput();

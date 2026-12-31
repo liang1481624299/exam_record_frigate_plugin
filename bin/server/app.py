@@ -742,13 +742,15 @@ def _mfcap_probe(helper, device, width, height):
 
 
 def start_capture_mf(st, plan, want_audio, bad_encoders=None):
-    """Windows 兼容采集：Media Foundation(mfcap.exe) -> NV12 pipe -> FFmpeg -> MediaMTX。"""
+    """Windows 兼容采集：Media Foundation(mfcap.exe) -> NV12 pipe -> FFmpeg -> MediaMTX。
+
+    不再先跑 --probe 再真正打开摄像头：对 DEMO1 这类复合 USB 摄像头，
+    连续两次打开/释放设备容易让 Windows 重新枚举 USB，表现为设备掉线。
+    改为只启动一次 mfcap，由它通过 stderr 的第一行 MFSIZE 回报实际尺寸。
+    """
     helper = ensure_mf_helper()
     if not helper:
         return False, "Media Foundation 兼容采集不可用（mfcap 编译失败）"
-    mw, mh, perr = _mfcap_probe(helper, st.get("video_device"), int(st["width"]), int(st["height"]))
-    if not mw:
-        return False, "Media Foundation 打开摄像头失败：" + str(perr)
     profiles = [True, False] if want_audio else [False]
     bad = set(bad_encoders or ())
     last = ""
@@ -760,20 +762,48 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
                 continue
             stop_capture(disable_watchdog=False)
             time.sleep(1.0)
-            args = build_capture_args(st, encoder=enc, with_audio=use_audio, mf_size=(mw, mh))
             log_pos = _mediamtx_log_pos()
-            mf_err = open(CAPTURE_LOG, "wb")
             try:
+                mf_err = open(CAPTURE_LOG, "wb")
                 mf = subprocess.Popen(
                     [helper, "--device", str(st.get("video_device")),
-                     "--width", str(mw), "--height", str(mh)],
+                     "--width", str(int(st.get("width", 1920))),
+                     "--height", str(int(st.get("height", 1080)))],
                     stdout=subprocess.PIPE, stderr=mf_err, cwd=str(ROOT),
                     creationflags=CREATE_NO_WINDOW)
                 MF_PID.write_text(str(mf.pid))
             except Exception as e:  # noqa: BLE001
-                mf_err.close()
+                try:
+                    mf_err.close()
+                except Exception:
+                    pass
+                stop_capture(disable_watchdog=False)
                 return False, "mfcap 启动失败：" + str(e)[:160]
-            mf_err.close()
+            finally:
+                try:
+                    mf_err.close()
+                except Exception:
+                    pass
+            # 等 mfcap 打开设备并报告实际选中的 NV12 尺寸；最多 20 秒。
+            mw = mh = None
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                try:
+                    head = CAPTURE_LOG.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    head = ""
+                m = re.search(r"MFSIZE\s+(\d+)\s+(\d+)", head)
+                if m:
+                    mw, mh = int(m.group(1)), int(m.group(2))
+                    break
+                if mf.poll() is not None:
+                    break
+                time.sleep(0.2)
+            if not mw or not mh:
+                tail = read_log_tail(CAPTURE_LOG, 8)
+                stop_capture(disable_watchdog=False)
+                return False, "Media Foundation 打开摄像头失败：" + _friendly_capture_error(tail)
+            args = build_capture_args(st, encoder=enc, with_audio=use_audio, mf_size=(mw, mh))
             ff_err = open(CAPTURE_LOG, "ab")
             try:
                 p = subprocess.Popen(args, stdin=mf.stdout, stdout=subprocess.DEVNULL,
@@ -2958,7 +2988,28 @@ def process_batch_item(it):
             fr.call("DELETE", f"/api/exports/{eid}", timeout=10)
         except Exception:
             pass
+        # Frigate 导出会向两侧对齐到关键帧，可能把 20 秒考生段扩成 21.2 秒。
+        # 这里按事件起止时长裁掉尾部多余的关键帧/音频包，避免考生视频时长漂移。
+        try:
+            expected = max(0.0, float(it["end"]) - float(it["start"]))
+        except Exception:
+            expected = 0.0
         info = ffprobe_info(dst)
+        if expected > 0 and info["duration"] > expected + 0.1 and _bin_exists(FFMPEG):
+            tmp = dst.with_name(dst.stem + ".trim" + dst.suffix)
+            cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+                   "-i", str(dst), "-t", f"{expected:.3f}", "-c", "copy",
+                   "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(tmp)]
+            r = subprocess.run(cmd, capture_output=True, timeout=300,
+                               creationflags=CREATE_NO_WINDOW)
+            if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+                os.replace(str(tmp), str(dst))
+            else:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            info = ffprobe_info(dst)
         it["has_audio"] = info["has_audio"]
         if info["duration"] > 0:
             it["duration"] = round(info["duration"], 1)
