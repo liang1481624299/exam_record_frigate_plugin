@@ -119,6 +119,8 @@ SERVER_BOOT_TS = int(time.time())   # 本次启动时间：启动前遗留的 Fr
 ACCOUNT_FEATURE_ENABLED = False
 SETTINGS_FILE = DATA_DIR / "settings.json"
 STATE_FILE = DATA_DIR / "export_state.json"
+AUTO_STATE_FILE = DATA_DIR / "auto_candidates.json"
+AUTO_DIR_NAME = "考生逐人保存"
 SESSION_FILE = DATA_DIR / "exam_session.json"
 ROSTER_FILE = DATA_DIR / "roster.json"
 HISTORY_FILE = DATA_DIR / "sessions_history.json"
@@ -2245,7 +2247,7 @@ def _wait_recordings_indexed(start, end, timeout=120):
     need = max(1.0, float(end) - float(start))
     while time.time() < deadline:
         try:
-            q = f"/api/{CAMERA}/recordings?after={max(0, int(start) - 3)}&before={int(end) + 5}"
+            q = f"/api/{CAMERA}/recordings?after={max(0, int(start) - 3)}&before={int(end) + 20}"
             code, body = fr.call("GET", q, timeout=25)
             if code == 200:
                 rows = json.loads(body or "[]")
@@ -2263,12 +2265,15 @@ def _wait_recordings_indexed(start, end, timeout=120):
                     else:
                         merged.append([a, b])
                 covered = sum(max(0.0, min(b, end) - max(a, start)) for a, b in merged)
-                if (merged and merged[0][0] <= start + 3 and merged[-1][1] >= end - 3
-                        and covered >= need * 0.8):
+                # 必须等到覆盖到事件结束时刻的录像分段真正封口。Frigate 导出只使用
+                # 已封口的分段；只要求“覆盖 80% 且到 end-3 秒”会在分段尚未关闭时
+                # 提前导出，造成每个考生少掉尾部 1~2 秒（实测 20 秒只导出 18.2 秒）。
+                if (merged and merged[0][0] <= start + 2 and merged[-1][1] >= end - 0.25
+                        and covered >= need - 0.5):
                     return True
         except Exception:
             pass
-        time.sleep(3)
+        time.sleep(1.0)
     return False
 
 
@@ -2463,6 +2468,7 @@ def exam_status(include_segments=True):
         "record_resumed_at": s.get("record_resumed_at"),
         "pause_ranges": _normalized_pause_ranges(s, now),
         "paused_sec": sum(int(x["end"]) - int(x["start"]) for x in _normalized_pause_ranges(s, now)),
+        "auto_save": auto_save_summary(s),
     }
 
 
@@ -2499,8 +2505,8 @@ def export_watcher():
                     eid = it.get("id")
                     if int(it.get("date") or 0) < SERVER_BOOT_TS:
                         continue  # 上次启动留下的 Frigate 导出，不重新复制进本次全新导出目录
-                    if str(it.get("name") or "").startswith(("tmpbatch_", "tmpmanual_")):
-                        continue  # 批量/手动导出由各自 worker 自己命名复制
+                    if str(it.get("name") or "").startswith(("tmpbatch_", "tmpmanual_", "tmpauto_")):
+                        continue  # 批量/手动/逐人自动导出由各自 worker 自己命名复制
                     if it.get("in_progress"):
                         continue
                     if eid in state["copied"]:
@@ -3073,70 +3079,196 @@ def start_batch_worker():
         _batch_thread.start()
 
 
+_auto_lock = threading.Lock()
+
+
+def load_auto_state():
+    if AUTO_STATE_FILE.exists():
+        try:
+            d = json.loads(AUTO_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                d.setdefault("saved", {})
+                return d
+        except Exception:
+            pass
+    return {"session_start": None, "saved": {}}
+
+
+def save_auto_state(state):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = AUTO_STATE_FILE.with_name(AUTO_STATE_FILE.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(AUTO_STATE_FILE))
+
+
+def _auto_session_dir(session_start):
+    base = Path(load_settings().get("export_dir") or EXPORTS_DIR) / AUTO_DIR_NAME
+    return base / datetime.fromtimestamp(int(session_start)).strftime("%Y%m%d-%H%M%S")
+
+
+def auto_save_summary(sess):
+    out = {"enabled": True, "saved": 0, "failed": 0, "pending": 0, "dir": None, "last_name": None}
+    try:
+        start = (sess or {}).get("start_at")
+        if not start:
+            return out
+        out["dir"] = str(_auto_session_dir(start))
+        with _auto_lock:
+            st = load_auto_state()
+        if int(st.get("session_start") or 0) != int(start):
+            return out
+        last = None
+        for rec in (st.get("saved") or {}).values():
+            if rec.get("status") == "done":
+                out["saved"] += 1
+                if last is None or float(rec.get("saved_at") or 0) > float(last.get("saved_at") or 0):
+                    last = rec
+            elif rec.get("status") == "failed":
+                out["failed"] += 1
+            else:
+                out["pending"] += 1
+        if last:
+            out["last_name"] = last.get("final_name")
+    except Exception:
+        pass
+    return out
+
+
+def _auto_reuse_info(start, end):
+    """查找已经逐人自动保存好的同一段考生录像，供批量导出直接复用，避免二次转存。"""
+    try:
+        with _auto_lock:
+            st = load_auto_state()
+        for rec in (st.get("saved") or {}).values():
+            if (rec.get("status") == "done"
+                    and int(rec.get("start", -1)) == int(start)
+                    and int(rec.get("end", -1)) == int(end)):
+                p = Path(rec.get("file") or "")
+                if p.exists() and p.stat().st_size > 10000:
+                    return rec
+    except Exception:
+        pass
+    return None
+
+
+def _trim_export_to_duration(dst, expected):
+    info = ffprobe_info(dst)
+    if expected > 0 and info["duration"] > expected + 0.1 and _bin_exists(FFMPEG):
+        tmp = dst.with_name(dst.stem + ".trim" + dst.suffix)
+        cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+               "-i", str(dst), "-t", f"{expected:.3f}", "-c", "copy",
+               "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(tmp)]
+        r = subprocess.run(cmd, capture_output=True, timeout=300,
+                           creationflags=CREATE_NO_WINDOW)
+        if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+            os.replace(str(tmp), str(dst))
+        else:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+        info = ffprobe_info(dst)
+    return info
+
+
+def _export_frigate_clip(start, end, internal, dst, expected=0.0, timeout=1800, min_ratio=0.0):
+    """提交 Frigate 导出、轮询完成、复制到目标路径并按事件时长裁剪。
+    逐人自动保存和批量导出共用，保证两条链路行为一致。"""
+    fr = frigate()
+    start, end = int(start), int(end)
+    code, resp = fr.call("POST", f"/api/export/{CAMERA}/start/{start}/end/{end}",
+                         {"source": "recordings", "name": internal}, timeout=60)
+    if code not in (200, 202):
+        raise RuntimeError(f"Frigate 返回 {code}: {resp[:200]}")
+    deadline = time.time() + timeout
+    video_path = None
+    eid = None
+    while time.time() < deadline:
+        time.sleep(1.2)
+        c, body = fr.call("GET", "/api/exports", timeout=45)
+        if c != 200:
+            continue
+        ex_items = json.loads(body or "[]")
+        m = [x for x in ex_items if x.get("name") == internal]
+        if m and not m[-1].get("in_progress"):
+            video_path = m[-1].get("video_path")
+            eid = m[-1].get("id")
+            if not video_path:
+                raise RuntimeError(f"Frigate 导出失败: {str(m[-1])[:200]}")
+            break
+    if not video_path:
+        raise RuntimeError("导出超时")
+    src = MEDIA_DIR / "exports" / Path(video_path).name
+    if not src.exists():
+        alt = Path(video_path)
+        if alt.exists():
+            src = alt
+    wait_until = time.time() + 30
+    while (not src.exists() or src.stat().st_size <= 1000) and time.time() < wait_until:
+        time.sleep(0.5)
+    if not src.exists():
+        raise RuntimeError("导出文件未找到")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+    try:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        shutil.copy2(src, tmp)
+        try:
+            fr.call("DELETE", f"/api/exports/{eid}", timeout=10)
+        except Exception:
+            pass
+        info = _trim_export_to_duration(tmp, expected)
+        if min_ratio > 0 and expected > 0 and info["duration"] < expected * min_ratio:
+            raise RuntimeError(f"导出时长不足: {info['duration']:.1f}s / {expected:.1f}s")
+        os.replace(str(tmp), str(dst))
+        return info
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
 def process_batch_item(it):
     st = load_settings()
     dst_dir = Path(st.get("export_dir") or EXPORTS_DIR)
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / it["final_name"]
     if it["source"] == "frigate":
-        fr = frigate()
-        internal = "tmpbatch_" + re.sub(r"[^a-zA-Z0-9]", "", it["key"])[:24] + f"_{it['start']}"
-        code, resp = fr.call("POST", f"/api/export/{CAMERA}/start/{int(it['start'])}/end/{int(it['end'])}",
-                             {"source": "recordings", "name": internal}, timeout=60)
-        if code not in (200, 202):
-            raise RuntimeError(f"Frigate 返回 {code}: {resp[:200]}")
-        deadline = time.time() + 1800
-        video_path = None
-        eid = None
-        while time.time() < deadline:
-            time.sleep(1.5)
-            c, body = fr.call("GET", "/api/exports", timeout=45)
-            if c != 200:
-                continue
-            ex_items = json.loads(body or "[]")
-            m = [x for x in ex_items if x.get("name") == internal]
-            if m and not m[-1].get("in_progress"):
-                video_path = m[-1].get("video_path")
-                eid = m[-1].get("id")
-                break
-        if not video_path:
-            raise RuntimeError("导出超时")
-        src = MEDIA_DIR / "exports" / Path(video_path).name
-        if not src.exists():
-            alt = Path(video_path)
-            if alt.exists():
-                src = alt
-        if not src.exists():
-            raise RuntimeError("导出文件未找到")
-        if dst.exists():
-            dst = dst_dir / (Path(it["final_name"]).stem + f"_{it['start']}" + dst.suffix)
-        shutil.copy2(src, dst)
-        try:
-            fr.call("DELETE", f"/api/exports/{eid}", timeout=10)
-        except Exception:
-            pass
-        # Frigate 导出会向两侧对齐到关键帧，可能把 20 秒考生段扩成 21.2 秒。
-        # 这里按事件起止时长裁掉尾部多余的关键帧/音频包，避免考生视频时长漂移。
-        try:
-            expected = max(0.0, float(it["end"]) - float(it["start"]))
-        except Exception:
-            expected = 0.0
-        info = ffprobe_info(dst)
-        if expected > 0 and info["duration"] > expected + 0.1 and _bin_exists(FFMPEG):
-            tmp = dst.with_name(dst.stem + ".trim" + dst.suffix)
-            cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
-                   "-i", str(dst), "-t", f"{expected:.3f}", "-c", "copy",
-                   "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(tmp)]
-            r = subprocess.run(cmd, capture_output=True, timeout=300,
-                               creationflags=CREATE_NO_WINDOW)
-            if r.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+        auto_rec = _auto_reuse_info(it["start"], it["end"])
+        if auto_rec:
+            src = Path(auto_rec["file"])
+            if dst.exists():
+                dst = dst_dir / (Path(it["final_name"]).stem + f"_{it['start']}" + dst.suffix)
+            tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+            try:
+                tmp.unlink(missing_ok=True)
+                try:
+                    os.link(src, tmp)
+                except Exception:
+                    shutil.copy2(src, tmp)
                 os.replace(str(tmp), str(dst))
-            else:
+            except Exception:
                 try:
                     tmp.unlink(missing_ok=True)
                 except Exception:
                     pass
+                raise
             info = ffprobe_info(dst)
+            it["auto_saved"] = True
+        else:
+            internal = "tmpbatch_" + re.sub(r"[^a-zA-Z0-9]", "", it["key"])[:24] + f"_{it['start']}"
+            try:
+                expected = max(0.0, float(it["end"]) - float(it["start"]))
+            except Exception:
+                expected = 0.0
+            info = _export_frigate_clip(it["start"], it["end"], internal, dst,
+                                        expected=expected, timeout=1800)
+            it["auto_saved"] = False
         it["has_audio"] = info["has_audio"]
         if info["duration"] > 0:
             it["duration"] = round(info["duration"], 1)
@@ -3167,6 +3299,143 @@ def process_batch_item(it):
         if old_path and Path(old_path).exists() and Path(old_path) != dst:
             remove_file_safe(old_path)
     it["old_files"] = []
+
+
+# ---------------------------------------------------------------- 逐人自动保存
+# 每检测到一位考生离开 exam_zone（Frigate person 事件结束）且录像落盘后，
+# 立即把该考生段导出为独立 mp4，写完即落盘；不再等整场考试结束后一次性导出。
+_auto_log_file = DATA_DIR / "auto_save.log"
+
+
+def _auto_log(msg):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(_auto_log_file, "a", encoding="utf-8") as fp:
+            fp.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _auto_ensure_session(session_start):
+    with _auto_lock:
+        st = load_auto_state()
+        if int(st.get("session_start") or 0) != int(session_start):
+            st = {"session_start": int(session_start), "saved": {}, "updated": time.time()}
+            save_auto_state(st)
+        return dict(st.get("saved") or {})
+
+
+def _auto_mark(key, rec, session_start):
+    with _auto_lock:
+        st = load_auto_state()
+        if int(st.get("session_start") or 0) != int(session_start):
+            st = {"session_start": int(session_start), "saved": {}, "updated": time.time()}
+        st.setdefault("saved", {})[key] = rec
+        st["updated"] = time.time()
+        save_auto_state(st)
+
+
+def _auto_build_item(seg, index, session_start):
+    roster = load_roster().get("students", [])
+    if 0 <= index - 1 < len(roster):
+        r = roster[index - 1]
+        fields = {"seq": r.get("seq", ""), "clazz": r.get("clazz", ""),
+                  "student_id": r.get("student_id", ""), "name": r.get("name", "")}
+        match = "已对号"
+    else:
+        fields = {"seq": str(index), "clazz": "", "student_id": "", "name": ""}
+        match = "待定"
+    return {
+        "source": "frigate", "session_start": int(session_start), "seg_index": index,
+        "event_ids": ",".join(seg.get("event_ids") or []),
+        "start": int(seg["start"]), "end": int(seg["end"]),
+        "duration": int(seg["end"]) - int(seg["start"]),
+        "fields": fields, "match": match, "index": index,
+    }
+
+
+def auto_save_watcher():
+    last_err_log = 0.0
+    while True:
+        time.sleep(3)
+        try:
+            s = load_session()
+            phase = s.get("phase")
+            if phase not in ("recording", "exporting") or not s.get("start_at"):
+                continue
+            session_start = int(s["start_at"])
+            saved = _auto_ensure_session(session_start)
+            try:
+                segs = compute_exam_segments(s)
+            except Exception:
+                continue
+            now = time.time()
+            for seg in segs:
+                if seg.get("ongoing") or seg.get("end") is None:
+                    continue
+                start, end = int(seg["start"]), int(seg["end"])
+                dur = end - start
+                if dur < 2:
+                    continue
+                # 等事件结束后短暂缓冲，并严格等覆盖到结束时刻的录像分段封口
+                if now - end < 3:
+                    continue
+                key = f"{start}-{end}"
+                with _auto_lock:
+                    cur = (load_auto_state().get("saved") or {}).get(key)
+                if cur and cur.get("status") == "done":
+                    continue
+                attempts = int((cur or {}).get("attempts") or 0) + 1
+                if cur and cur.get("status") == "failed":
+                    if attempts > 12 or now < float(cur.get("next_try") or 0):
+                        continue
+                index = int(seg.get("index") or 0)
+                if index <= 0:
+                    continue
+                folder = _auto_session_dir(session_start)
+                folder.mkdir(parents=True, exist_ok=True)
+                item = _auto_build_item(seg, index, session_start)
+                final_name = build_item_filename(item, exam_meta())
+                dst = folder / final_name
+                try:
+                    reused = False
+                    if dst.exists() and dst.stat().st_size > 10000:
+                        old_info = ffprobe_info(dst)
+                        if old_info["duration"] >= max(1.0, dur - 2.5):
+                            info = old_info
+                            reused = True
+                    if not reused:
+                        _auto_log(f"开始保存 第{index}位 {start}-{end}（{dur}秒） -> {final_name}")
+                        _wait_recordings_indexed(start, end, timeout=120)
+                        internal = "tmpauto_" + str(start)[-9:] + f"_{index}"
+                        info = _export_frigate_clip(start, end, internal, dst, expected=dur,
+                                                    timeout=1200, min_ratio=0.95)
+                    mark_readonly(dst)
+                    rec = {
+                        "status": "done", "start": start, "end": end, "index": index,
+                        "file": str(dst), "final_name": final_name,
+                        "duration": round(float(info.get("duration") or 0), 2),
+                        "has_audio": bool(info.get("has_audio")),
+                        "size_mb": round(dst.stat().st_size / 1048576, 2),
+                        "saved_at": time.time(), "attempts": attempts,
+                    }
+                    _auto_mark(key, rec, session_start)
+                    _auto_log(f"已保存 第{index}位 {final_name} 时长{rec['duration']}秒 "
+                              f"音频={'有' if rec['has_audio'] else '无'} {rec['size_mb']}MB")
+                except Exception as e:
+                    next_try = time.time() + min(30, 3 * attempts)
+                    rec = {
+                        "status": "failed", "start": start, "end": end, "index": index,
+                        "file": str(dst), "final_name": final_name,
+                        "error": str(e)[:300], "attempts": attempts,
+                        "next_try": next_try, "saved_at": None,
+                    }
+                    _auto_mark(key, rec, session_start)
+                    _auto_log(f"保存失败 第{index}位 第{attempts}次：{e}")
+        except Exception as e:
+            if time.time() - last_err_log > 30:
+                _auto_log(f"watcher 异常：{e}")
+                last_err_log = time.time()
 
 
 def _is_transient_export_error(msg):
@@ -4343,7 +4612,7 @@ def _archive_previous_exports():
             if f.is_file() and (f.suffix.lower() in VIDEO_EXTS or f.name == "manifest.csv"
                                 or f.name.startswith("考试报告_")):
                 items.append(f)
-            elif f.is_dir() and f.name == "manual":
+            elif f.is_dir() and f.name in ("manual", AUTO_DIR_NAME):
                 items.append(f)
     except Exception:
         return
@@ -4384,7 +4653,7 @@ def reset_runtime_state_on_boot():
     """每次打开控制台都重置为全新考场：清空考生段、考务信息与已保存录像记录。"""
     _archive_previous_exports()
     for f in (ROSTER_FILE, BATCH_FILE, MANUAL_FILE, HISTORY_FILE,
-              MANIFEST_RECORDS, SELFCHECK_RESULT, SELFCHECK_FILE):
+              MANIFEST_RECORDS, SELFCHECK_RESULT, SELFCHECK_FILE, AUTO_STATE_FILE):
         try:
             remove_file_safe(f)
         except Exception:
@@ -5130,6 +5399,7 @@ def main():
     except Exception:
         pass
     threading.Thread(target=export_watcher, daemon=True).start()
+    threading.Thread(target=auto_save_watcher, daemon=True).start()
     threading.Thread(target=enum_watcher, daemon=True).start()
     threading.Thread(target=capture_watchdog, daemon=True).start()
     threading.Thread(target=frigate_watchdog, daemon=True).start()
