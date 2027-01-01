@@ -117,7 +117,7 @@ function Test-WslInstalled {
     if (-not $wsl) { return $false }
     $null = & wsl.exe --version 2>&1
     if ($LASTEXITCODE -eq 0) { return $true }
-    $out = ((& wsl.exe --status 2>&1) | Out-String)
+    $out = ((& wsl.exe --status 2>&1) | Out-String).Replace([string][char]0, '')
     if ($LASTEXITCODE -eq 0 -and $out -match 'Default Distribution|默认发行版|默认分发|Kernel version|内核版本') {
         return $true
     }
@@ -127,7 +127,7 @@ function Test-WslInstalled {
 function Run-Wsl([string[]]$WslArgs) {
     Log ('执行: wsl ' + ($WslArgs -join ' '))
     & wsl.exe @WslArgs 2>&1 | ForEach-Object {
-        $text = [string]$_
+        $text = ([string]$_).Replace([string][char]0, '')
         if ($text.Trim()) { Log ('  ' + $text.Trim()) }
     }
     return $LASTEXITCODE
@@ -160,7 +160,7 @@ function Get-WslInstalledVersion {
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
     if (-not $wsl) { return $null }
     try {
-        $out = (& wsl.exe --version 2>&1 | Out-String)
+        $out = (& wsl.exe --version 2>&1 | Out-String).Replace([string][char]0, '')
         if ($LASTEXITCODE -eq 0) {
             $m = [regex]::Match($out, '(?im)(?:WSL\s*(?:version|版本)\s*[:：]?\s*)(\d+(?:\.\d+){1,3})')
             if (-not $m.Success) {
