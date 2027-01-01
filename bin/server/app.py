@@ -700,8 +700,11 @@ def _friendly_capture_error(raw):
         return "摄像头画面读取超时，请换 USB 口或降低分辨率后重试"
     if "permission" in low or "access is denied" in low:
         return "系统拒绝访问摄像头，请在 Windows 隐私设置中允许摄像头访问"
+    if "aist" in low or "pcm_s16le" in low or "could not find audio" in low:
+        return "麦克风打开失败，已自动尝试仅采集画面；如仍失败请在设备设置关闭录音或更换麦克风"
     raw = " ".join((raw or "").split())
-    return raw[:220] if raw else "未知错误"
+    # 报错通常以 "mfcap: opened ..." 开头，真正的 FFmpeg 错误在最后；保留末尾才看得到原因。
+    return raw[-260:] if raw else "未知错误"
 
 
 def _probe_rtsp_video_ready(timeout=15.0):
@@ -893,8 +896,13 @@ def start_capture_mf(st, plan, want_audio, bad_encoders=None):
             tail = read_log_tail(CAPTURE_LOG, 8)
             low = (tail or "").lower()
             last = f"{enc}: {tail}"
+            # 只有 mfcap 自身报错/取帧超时才直接判 Media Foundation 失败；
+            # 日志里正常出现 “mfcap: opened ...” 不代表 mfcap 失败，FFmpeg 可能只是
+            # 打不开麦克风，必须继续尝试下一档 use_audio=False（仅采集画面）。
+            mf_fatal = bool(re.search(
+                r"mfcap (error|fatal):|timeout waiting for camera frame", low))
             stop_capture(disable_watchdog=False)
-            if "mfcap" in low:
+            if mf_fatal:
                 return False, "Media Foundation 采集失败：" + _friendly_capture_error(tail)
             if any(k in low for k in enc_keys):
                 bad.add(enc)
