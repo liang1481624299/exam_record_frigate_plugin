@@ -52,8 +52,10 @@ LOG_FILES = [
 ]
 JSON_FILES = ["update_status.json", "wsl_update.json", "capture_status.json"]
 SETTINGS_KEYS = {
-    "camera", "camera_name", "mic", "microphone", "mic_name", "resolution", "fps",
-    "bitrate", "bitrate_kbps", "encoder", "video_encoder", "audio_enabled", "record_audio",
+    "camera", "camera_name", "video_device", "mic", "microphone", "mic_name", "audio_device",
+    "resolution", "width", "height", "input_codec", "fps", "bitrate", "bitrate_kbps",
+    "bitrate_mbps", "encoder", "video_encoder", "encoder_mode", "last_encoder",
+    "audio_enabled", "record_audio",
 }
 
 
@@ -92,6 +94,15 @@ def _run_short(cmd, timeout=8, cwd=None):
 
 def _mask_ip(match):
     ip = match.group(0)
+    # 版本号（如 WSL 3.0.5.0、驱动版本）不是 IP，保持原样便于排查
+    s = match.string
+    line_start = s.rfind("\n", 0, match.start()) + 1
+    line_end = s.find("\n", match.end())
+    if line_end < 0:
+        line_end = len(s)
+    context = s[line_start:line_end].lower()
+    if any(k in context for k in ("wsl", "version", "版本", "kernel", "docker version", "windows version")):
+        return ip
     parts = ip.split(".")
     try:
         a, b = int(parts[0]), int(parts[1])
