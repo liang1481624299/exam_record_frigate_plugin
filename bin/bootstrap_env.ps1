@@ -8,7 +8,7 @@ param([switch]$Worker)
 
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $PSScriptRoot
-$DataDir = Join-Path $Root 'data'
+$DataDir = Join-Path (Join-Path $Root 'bin') 'data'
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 $LogFile = Join-Path $DataDir 'bootstrap.log'
 $WslStatusFile = Join-Path $DataDir 'wsl_update.json'
