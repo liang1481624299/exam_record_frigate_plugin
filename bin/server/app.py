@@ -42,6 +42,9 @@ PROJECT_ROOT = ROOT.parent                      # 仓库根目录
 TOOLS = ROOT / "tools"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import log_paths  # noqa: E402
+log_paths.ensure_log_dirs()
+log_paths.migrate_legacy_logs()
 
 
 def ensure_docker_path():
@@ -144,8 +147,13 @@ UPDATE_STATUS_FILE = DATA_DIR / "update_status.json"
 SELFCHECK_DIR = DATA_DIR / "selfcheck"
 SELFCHECK_FILE = SELFCHECK_DIR / "test.mp4"
 SELFCHECK_RESULT = SELFCHECK_DIR / "result.json"
-CAPTURE_LOG = DATA_DIR / "capture.log"
-MEDIAMTX_LOG = DATA_DIR / "mediamtx.log"
+CAPTURE_LOG = log_paths.get_path("capture", "capture.log")
+CAPTURE_PREV_LOG = log_paths.get_path("capture", "capture.prev.log")
+MEDIAMTX_LOG = log_paths.get_path("mediamtx", "mediamtx.log")
+MFCAP_BUILD_LOG = log_paths.get_path("capture", "mfcap_build.log")
+FRIGATE_WATCHDOG_LOG = log_paths.get_path("python", "frigate_watchdog.log")
+AUTO_SAVE_LOG = log_paths.get_path("python", "auto_save.log")
+UPDATE_LOG = log_paths.get_path("startup", "update.log")
 CAPTURE_STATUS_FILE = DATA_DIR / "capture_status.json"
 CAPTURE_PID = DATA_DIR / "capture.pid"
 MF_PID = DATA_DIR / "mfcap.pid"
@@ -644,7 +652,7 @@ def _rotate_capture_log():
     """每次重启采集前保留上一份采集日志，方便事后定位采集掉线原因。"""
     try:
         if CAPTURE_LOG.exists() and CAPTURE_LOG.stat().st_size > 0:
-            shutil.copy2(str(CAPTURE_LOG), str(DATA_DIR / "capture.prev.log"))
+            shutil.copy2(str(CAPTURE_LOG), str(CAPTURE_PREV_LOG))
     except Exception:
         pass
 
@@ -767,7 +775,7 @@ def ensure_mf_helper():
                            creationflags=CREATE_NO_WINDOW)
         if r.returncode != 0 or not tmp.exists():
             try:
-                (DATA_DIR / "mfcap_build.log").write_text(
+                MFCAP_BUILD_LOG.write_text(
                     (r.stdout or "") + "\n" + (r.stderr or ""), encoding="utf-8")
             except Exception:
                 pass
@@ -3027,7 +3035,7 @@ def batch_create(body):
 
 
 _frigate_watchdog_busy = False
-_frigate_watchdog_log = DATA_DIR / "frigate_watchdog.log"
+_frigate_watchdog_log = FRIGATE_WATCHDOG_LOG
 
 
 def _log_frigate_watchdog(msg):
@@ -3370,7 +3378,7 @@ def process_batch_item(it):
 # ---------------------------------------------------------------- 逐人自动保存
 # 每检测到一位考生离开 exam_zone（Frigate person 事件结束）且录像落盘后，
 # 立即把该考生段导出为独立 mp4，写完即落盘；不再等整场考试结束后一次性导出。
-_auto_log_file = DATA_DIR / "auto_save.log"
+_auto_log_file = AUTO_SAVE_LOG
 
 
 def _auto_log(msg):
@@ -4149,7 +4157,7 @@ def run_selfcheck():
             add("capture", "pass", "采集进程", cap_msg or "运行中")
         else:
             add("capture", "fail", "采集进程", cap_msg or "采集程序未运行",
-                "检查摄像头是否被其他程序占用，或查看 data/capture.log")
+                "检查摄像头是否被其他程序占用，或查看 log/capture/capture.log")
         mt_ok = tcp_open(RTSP_PORT)
         add("mediamtx", "pass" if mt_ok else "fail", "RTSP 转发 (mediamtx)",
             f"端口 {RTSP_PORT} 正常" if mt_ok else f"端口 {RTSP_PORT} 未监听",
@@ -4848,7 +4856,7 @@ def run_update_background():
     if session_exam_mode() or load_session().get("needs_recovery"):
         return {"ok": False, "error": "考试进行中或存在待恢复考试，暂不能更新项目"}
     try:
-        log = open(DATA_DIR / "update.log", "ab")
+        log = open(UPDATE_LOG, "ab")
         kw = {"stdout": log, "stderr": log, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
         if IS_WIN:
             kw["creationflags"] = CREATE_NO_WINDOW

@@ -2,6 +2,8 @@
 bin/data/*
 !bin/data/config/
 bin/data/config/*
+# 统一运行日志（按来源分类，上传 Issue 时整份读取）
+/log/
 # 仅保留配置模板；实际 config.yaml / mediamtx.yml 由后端首次启动生成，属于本机运行数据
 !bin/data/config/*.example
 *.log

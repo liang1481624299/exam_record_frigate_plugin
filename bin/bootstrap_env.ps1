@@ -10,7 +10,9 @@ $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $PSScriptRoot
 $DataDir = Join-Path (Join-Path $Root 'bin') 'data'
 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-$LogFile = Join-Path $DataDir 'bootstrap.log'
+$LogDir = Join-Path $Root 'log\startup'
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$LogFile = Join-Path $LogDir 'bootstrap.log'
 $WslStatusFile = Join-Path $DataDir 'wsl_update.json'
 
 function Log([string]$Msg) {
@@ -263,7 +265,7 @@ function Install-WslFromProxyOrStore($Latest) {
                     $len = (Get-Item -LiteralPath $tmp).Length
                     if ($len -gt 20MB) {
                         Log ("WSL 安装包下载完成（{0:N1} MB），开始静默安装..." -f ($len / 1MB))
-                        $mlog = Join-Path $DataDir 'wsl_update.log'
+                        $mlog = Join-Path $LogDir 'wsl_update.log'
                         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ('"' + $tmp + '"'), '/quiet', '/norestart', '/l*v', ('"' + $mlog + '"')) -Wait -PassThru
                         Log ('WSL 安装器退出码: ' + $p.ExitCode)
                         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue

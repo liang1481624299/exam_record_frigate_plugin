@@ -34,6 +34,7 @@ if _BIN_DIR not in sys.path:
 import ui
 import progress
 import docker_runtime
+import log_paths
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
@@ -44,8 +45,11 @@ SERVER_PID = DATA / "server.pid"
 CAPTURE_PID = DATA / "capture.pid"
 MEDIAMTX_PID = DATA / "mediamtx.pid"
 WATCHDOG_PID = DATA / "watchdog.pid"
+FRIGATE_LOG_PID = DATA / "frigate_log.pid"
 SESSION_FILE = DATA / "run_session.json"
-LAUNCHER_LOG = DATA / "launcher.log"
+LAUNCHER_LOG = log_paths.get_path("startup", "launcher.log")
+SERVER_OUT_LOG = log_paths.get_path("python", "server.out.log")
+SERVER_ERR_LOG = log_paths.get_path("python", "server.err.log")
 # 允许用 EXAM_PORT 覆盖（多实例/排障测试）；默认 8899 不变
 PORT = int(os.environ.get("EXAM_PORT", "8899"))
 URL = f"http://127.0.0.1:{PORT}"
@@ -94,6 +98,8 @@ class _Tee:
 def _init_launcher_log():
     try:
         DATA.mkdir(parents=True, exist_ok=True)
+        log_paths.migrate_legacy_logs()
+        LAUNCHER_LOG.parent.mkdir(parents=True, exist_ok=True)
         fp = open(LAUNCHER_LOG, "w", encoding="utf-8", errors="replace")
         fp.write(f"=== launcher start {time.strftime('%Y-%m-%d %H:%M:%S')} | port={PORT} ===\n")
         fp.flush()
@@ -176,6 +182,27 @@ def spawn_watchdog():
     except Exception as e:  # noqa: BLE001
         try:
             ui.warn("看门狗启动失败：" + str(e)[:120])
+        except Exception:
+            pass
+
+
+def spawn_frigate_log():
+    script = ROOT / "run_frigate_log.py"
+    if not script.exists():
+        return
+    try:
+        kill_pid_file(FRIGATE_LOG_PID)
+        log_paths.ensure_log_dirs()
+        kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+              "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
+        if IS_WIN:
+            kw["creationflags"] = CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(script)], **kw)
+    except Exception as e:  # noqa: BLE001
+        try:
+            ui.warn("Frigate 日志采集启动失败：" + str(e)[:120])
         except Exception:
             pass
 
@@ -450,10 +477,11 @@ def fix_shell_line_endings():
 
 def start_server():
     DATA.mkdir(parents=True, exist_ok=True)
+    log_paths.ensure_log_dirs()
     kill_pid_file(SERVER_PID)
     py = server_python()
-    out = open(DATA / "server.out.log", "ab")
-    err = open(DATA / "server.err.log", "ab")
+    out = open(SERVER_OUT_LOG, "ab")
+    err = open(SERVER_ERR_LOG, "ab")
     kw = {"stdout": out, "stderr": err, "stdin": subprocess.DEVNULL, "cwd": str(ROOT)}
     if IS_WIN:
         kw["creationflags"] = CREATE_NO_WINDOW
@@ -600,6 +628,7 @@ def cleanup_after_failed_start():
         api_post("/api/capture/stop", timeout=5)
     except Exception:
         pass
+    kill_pid_file(FRIGATE_LOG_PID)
     kill_pid_file(CAPTURE_PID)
     kill_pid_file(MEDIAMTX_PID)
     kill_pid_file(SERVER_PID)
@@ -855,7 +884,7 @@ def cmd_start(args):
     start_server()
     if not wait_port(PORT, 25):
         ui.error(f"启动已中止：控制台服务未能在 {PORT} 端口启动")
-        ui.info("请查看日志：bin/data/server.err.log")
+        ui.info("请查看日志：log/python/server.err.log")
         kill_pid_file(SERVER_PID)
         ui.info("Frigate 容器保持运行，不会被一并停止")
         return 1
@@ -864,6 +893,8 @@ def cmd_start(args):
     # 先写入本次运行会话并启动看门狗：正常停止时上传整轮日志，卡住时自动上报
     write_run_session("starting")
     spawn_watchdog()
+    if docker_ok:
+        spawn_frigate_log()
 
     degraded_msg = ""
     ui.step(4, 4, "启动摄像头采集")
@@ -914,7 +945,7 @@ def cmd_start(args):
                 degraded_msg = "采集或 MediaMTX 未通过运行检查"
                 stop_capture_stack()
                 ui.warn("采集运行检查未通过，控制台与 Frigate 保持运行")
-                ui.info("请查看 bin/data/capture.log 与 bin/data/mediamtx.log；控制台仍可打开。")
+                ui.info("请查看 log/capture/capture.log 与 log/mediamtx/mediamtx.log；控制台仍可打开。")
             else:
                 ui.keyval("采集", res.get("message") or res)
 
@@ -970,8 +1001,9 @@ def open_browser(url):
 
 def cmd_stop(args):
     ui.banner("考试录像控制台", "正在停止服务")
-    # 先停看门狗并标记会话结束，避免正常停止被误判为“卡住”
+    # 先停看门狗/Frigate 日志采集并标记会话结束，避免正常停止被误判为“卡住”
     kill_pid_file(WATCHDOG_PID)
+    kill_pid_file(FRIGATE_LOG_PID)
     had_session = SESSION_FILE.exists()
     try:
         SESSION_FILE.unlink(missing_ok=True)

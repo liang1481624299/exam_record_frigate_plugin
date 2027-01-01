@@ -21,10 +21,14 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import log_paths  # noqa: E402
+
 DATA = ROOT / "data"
 PID_FILE = DATA / "watchdog.pid"
 SESSION_FILE = DATA / "run_session.json"
-LOG_FILE = DATA / "watchdog.log"
+LOG_FILE = log_paths.get_path("python", "watchdog.log")
 SERVER_PID = DATA / "server.pid"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _STOP = False

@@ -181,7 +181,7 @@ curl -s http://127.0.0.1:8899/api/exam/status
 
 - **启动报 Docker 连不上**：Windows 确认 Docker Desktop 已启动且 WSL2 后端正常；Linux `systemctl start docker`；当前用户 docker 权限。
 - **Frigate 容器起不来/一直 unhealthy**：`docker logs --since 2m frigate`；确认 `config/config.yaml` 无 YAML 错误、RTSP `18554` 在监听（`curl /api/overview` 里 mediamtx.listening）、`host.docker.internal` 可解析（compose 里 `host-gateway`）。
-- **`/api/overview` 里 camera_fps=0**：采集没起来或摄像头被占（关掉浏览器/其他用摄像头的程序）；看 `data/capture.log`、`data/mediamtx.log`；Windows 检查设备名大小写与中文引号；Linux 检查 `/dev/videoN` 权限（`video` 组）。
+- **`/api/overview` 里 camera_fps=0**：采集没起来或摄像头被占（关掉浏览器/其他用摄像头的程序）；看 `log/capture/capture.log`、`log/mediamtx/mediamtx.log`；Windows 检查设备名大小写与中文引号；Linux 检查 `/dev/videoN` 权限（`video` 组）。
 - **Linux 无音频/录音卡死**：用 USB 音频桥服务输出 raw s16le 32k 2ch 到 `tcp://127.0.0.1:8098`，`audio_device` 填该地址；或 `alsa:hw:X,0` / PulseAudio 源名。
 - **导出缺失尾段**：停止考试后必须等 12s 再导出（代码已内置）；批量导出也有 13s 尾段保护，不要绕过。
 - **Frigate 登录失败/跳 401**：`data/settings.json` 的 `frigate.username/password` 要与容器账号一致（默认 admin/admin12345678）；`_fr_cache` 会复用 cookie，改密码后重启控制台。

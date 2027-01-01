@@ -7,6 +7,14 @@
   python log_report.py --auto --open --reason "控制台启动失败"
   python log_report.py --dry-run        # 只在本地生成报告，不上报也不打开浏览器
 
+日志目录（项目根目录 log/，每次上报整份收集）：
+  log/startup/   launcher、环境自检 bootstrap、更新 update、WSL 安装
+  log/python/    控制台后端、看门狗 watchdog、自动保存、Frigate 看门狗
+  log/frigate/   Frigate 容器日志
+  log/capture/   ffmpeg 摄像头采集日志
+  log/mediamtx/  MediaMTX 转发日志
+  log/docker/    dockerd 兜底日志
+
 自动触发：
   - 启动脚本：环境自检失败 / 控制台启动失败；
   - launcher.py：启动时摄像头采集未就绪；
@@ -40,25 +48,33 @@ ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
 DATA = ROOT / "data"
 REPORT_DIR = DATA / "reports"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import log_paths  # noqa: E402
+
+LOG_ROOT = log_paths.LOG_ROOT
 REPO = "liang1481624299/exam_record_frigate_plugin"
-MAX_TOTAL = 46000
+MAX_TOTAL = 50000
 MAX_FILE = 12000
 URL_BODY_LIMIT = 5200
 ISSUE_BODY_LIMIT = 64000
 
-LOG_FILES = [
-    "launcher.log",
-    "watchdog.log",
-    "bootstrap.log",
-    "update.log",
-    "capture.log",
-    "capture.prev.log",
-    "mediamtx.log",
-    "server.err.log",
-    "server.out.log",
-    "mfcap_build.log",
-    "frigate_watchdog.log",
-    "auto_save.log",
+LOG_PRIORITY = [
+    "startup/launcher.log",
+    "startup/bootstrap.log",
+    "startup/update.log",
+    "startup/wsl_update.log",
+    "python/server.err.log",
+    "python/server.out.log",
+    "python/frigate_watchdog.log",
+    "python/watchdog.log",
+    "python/auto_save.log",
+    "capture/capture.log",
+    "capture/capture.prev.log",
+    "capture/mfcap_build.log",
+    "frigate/frigate.log",
+    "mediamtx/mediamtx.log",
+    "docker/dockerd.log",
 ]
 JSON_FILES = [
     "update_status.json",
@@ -239,19 +255,25 @@ def collect_settings():
     return {k: sanitize(v) for k, v in out.items()}
 
 
-def _discover_log_names():
-    """固定顺序优先，再自动补上 bin/data 下新增的所有 *.log，避免漏采。"""
-    names = []
-    for name in LOG_FILES:
-        if (DATA / name).exists() and name not in names:
-            names.append(name)
+def _discover_log_paths():
+    """递归收集 log/ 下全部日志：固定优先级在前，其余按相对路径补齐。"""
     try:
-        for p in sorted(DATA.glob("*.log")):
-            if p.name not in names:
-                names.append(p.name)
+        log_paths.ensure_log_dirs()
+        log_paths.migrate_legacy_logs()
+    except Exception:
+        pass
+    paths = []
+    for rel in LOG_PRIORITY:
+        p = LOG_ROOT / rel
+        if p.is_file() and p not in paths:
+            paths.append(p)
+    try:
+        for p in sorted(LOG_ROOT.rglob("*")):
+            if p.is_file() and p not in paths:
+                paths.append(p)
     except OSError:
         pass
-    return names
+    return paths
 
 
 def _fit_issue_body(body, limit=ISSUE_BODY_LIMIT):
@@ -290,26 +312,44 @@ def build_report(reason=""):
         lines.append("```json")
         lines.append(json.dumps(settings, ensure_ascii=False, indent=2)[:2500])
         lines.append("```")
-    used = 0
-    for name in _discover_log_names():
-        p = DATA / name
-        if not p.exists():
-            continue
+
+    log_paths_list = _discover_log_paths()
+    lines.append("")
+    lines.append("### log/ 日志目录清单（整份收集）")
+    lines.append("```")
+    if not log_paths_list:
+        lines.append("（log/ 目录暂无日志文件）")
+    for p in log_paths_list:
         try:
+            rel = p.relative_to(LOG_ROOT).as_posix()
+            st = p.stat()
+            mtime = _dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            lines.append(f"log/{rel}  |  {st.st_size} 字节  |  {mtime}")
+        except Exception:
+            lines.append(f"log/{p.name}")
+    for cat in log_paths.CATEGORIES:
+        if not any(LOG_ROOT in p.parents and cat in p.relative_to(LOG_ROOT).parts for p in log_paths_list):
+            lines.append(f"log/{cat}/  |  （空）")
+    lines.append("```")
+
+    used = 0
+    for p in log_paths_list:
+        try:
+            rel = p.relative_to(LOG_ROOT).as_posix()
             size = p.stat().st_size
         except Exception:
-            size = 0
+            continue
         if size <= 0:
             continue
         budget = min(MAX_FILE, max(1500, MAX_TOTAL - used))
         if used >= MAX_TOTAL:
-            lines.append(f"\n（总日志预算已满，省略 {name}，原始文件大小 {size} 字节）")
+            lines.append(f"\n（总日志预算已满，省略 log/{rel}，原始文件大小 {size} 字节；本地 reports 中保留报告）")
             continue
         block = _read_text(p, budget)
         used += len(block)
-        note = f"（原始文件 {size} 字节，已脱敏；受单文件/总预算限制展示末尾）"
+        note = f"（原始文件 {size} 字节，已脱敏；受单文件/总预算限制展示首尾）"
         lines.append("")
-        lines.append(f"### 日志：bin/data/{name}{note}")
+        lines.append(f"### 日志：log/{rel}{note}")
         lines.append("```")
         lines.append(block.strip())
         lines.append("```")

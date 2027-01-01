@@ -50,7 +50,7 @@ class EntrypointsTest(unittest.TestCase):
             "linux启动控制台.sh", "linux停止控制台.sh",
             "mac启动控制台.command", "mac停止控制台.command",
             "bin/launcher.py", "bin/server/app.py", "bin/log_report.py",
-            "bin/run_watchdog.py",
+            "bin/run_watchdog.py", "bin/run_frigate_log.py", "bin/log_paths.py",
         ]
         missing = [n for n in names if not (ROOT / n).is_file()]
         self.assertEqual(missing, [])
@@ -78,7 +78,13 @@ class EntrypointsTest(unittest.TestCase):
         self.assertIn("考试录制中采集进程未运行", watchdog)
         report = (BIN / "log_report.py").read_text(encoding="utf-8")
         self.assertIn("github_report.txt", report)
-        self.assertIn("_discover_log_names", report)
+        self.assertIn("_discover_log_paths", report)
+        self.assertIn("log/ 日志目录清单", report)
+        log_paths = load_module("log_paths_test", BIN / "log_paths.py")
+        for cat in ("startup", "python", "frigate", "capture", "mediamtx", "docker"):
+            self.assertIn(cat, log_paths.CATEGORIES)
+        self.assertEqual(log_paths.rel_for("launcher.log"), "startup/launcher.log")
+        self.assertEqual(log_paths.rel_for("mediamtx.log"), "mediamtx/mediamtx.log")
         self.assertLessEqual(len(log_report._fit_issue_body("x" * 70000)), log_report.ISSUE_BODY_LIMIT)
 
 

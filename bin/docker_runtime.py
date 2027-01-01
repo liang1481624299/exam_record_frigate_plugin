@@ -29,6 +29,11 @@ IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
+try:
+    import log_paths
+except Exception:  # noqa: BLE001
+    log_paths = None
+
 # 首次启动/安装后等待容器运行时就绪的最长秒数（Docker Desktop 首次初始化较慢）
 DEFAULT_TIMEOUT = 240
 
@@ -325,7 +330,10 @@ def start_runtime(log=print):
         # 容器/无 systemd 环境兜底：直接后台启动 dockerd（先默认，失败再用无桥接/VFS 兼容参数）
         dockerd = shutil.which("dockerd") or ("/usr/bin/dockerd" if Path("/usr/bin/dockerd").exists() else None)
         if dockerd:
-            log_path = Path.home() / ".exam_dockerd.log"
+            if log_paths is not None:
+                log_path = log_paths.get_path("docker", "dockerd.log")
+            else:
+                log_path = Path.home() / ".exam_dockerd.log"
             base_cmd = [dockerd]
             if os.geteuid() != 0:
                 sudo = shutil.which("sudo")

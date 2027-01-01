@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
 DEFAULT_OUT = PROJECT_ROOT.parent / "exam_record_offline_bundle"
-IGNORE = shutil.ignore_patterns(".git", "data", "exports", "recordings", "__pycache__", "*.pyc", "*.log", "*.pid")
+IGNORE = shutil.ignore_patterns(".git", "data", "log", "exports", "recordings", "__pycache__", "*.pyc", "*.log", "*.pid")
 
 
 def run(cmd, **kw):

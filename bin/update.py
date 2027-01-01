@@ -45,6 +45,7 @@ if str(ROOT) not in sys.path:
 import progress          # noqa: E402
 import docker_runtime    # noqa: E402
 import tools_bootstrap   # noqa: E402
+import log_paths         # noqa: E402
 
 try:
     import ui            # noqa: E402
@@ -224,7 +225,7 @@ def _backup_code_files(log):
         backup_dir = DATA / "backup" / ("pre-git-init-" + stamp)
         backup_dir.mkdir(parents=True, exist_ok=True)
         ignore = shutil.ignore_patterns(
-            "tools", "data", "recordings", "exports", ".git", "__pycache__",
+            "tools", "data", "log", "recordings", "exports", ".git", "__pycache__",
             "*.mp4", "*.mkv", "*.mov", "*.zip", "*.part", "*.db", "*.log")
         shutil.copytree(PROJECT_ROOT, backup_dir, ignore=ignore, dirs_exist_ok=True)
         log(f"  现有代码与启动脚本已备份到 {backup_dir.relative_to(PROJECT_ROOT)}")
@@ -817,12 +818,12 @@ def run_image_refresh(log):
 
 def main(argv):
     flags = set(argv[1:])
-    logf = DATA / "update.log"
+    logf = log_paths.get_path("startup", "update.log")
 
     def log(msg):
         line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
         try:
-            DATA.mkdir(parents=True, exist_ok=True)
+            logf.parent.mkdir(parents=True, exist_ok=True)
             with open(logf, "a", encoding="utf-8") as fp:
                 fp.write(line + "\n")
         except Exception:
