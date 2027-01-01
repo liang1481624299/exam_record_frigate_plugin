@@ -97,12 +97,14 @@ ffmpeg ── RTSP push ──▶ mediamtx (127.0.0.1:18554)
 3. **小工具补齐**（`bin/tools_bootstrap.py`）：检查 ffmpeg / ffprobe / mediamtx / git / python 版本，缺失或过旧时下载便携版或调用系统包管理器安装（需要授权时走提权通道）。
 4. **启动服务**：首次运行从 `.example` 模板复制 `bin/data/config/config.yaml` 与 `mediamtx.yml`，启动 Frigate 容器、控制台（8899）与采集，并打开浏览器。启动后的后台镜像刷新不会阻塞进入考试界面。
 
-> Gitee 仓库创建后，在 `bin/data/update.json` 中填写即可启用回退：
+> 内置国内备用源：`https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git`。
+> GitHub 不可达时，Windows / Linux / macOS 启动脚本第 1 步与 `bin/update.py` 都会自动回退到该 Gitee 仓库拉取最新源码；
+> 也可以在 `bin/data/update.json` 中显式覆盖 `github_url` / `gitee_url`：
 >
 > ```json
 > {
 >   "github_url": "https://github.com/liang1481624299/exam_record_frigate_plugin.git",
->   "gitee_url": "https://gitee.com/<你的账号>/exam_record_frigate_plugin.git",
+>   "gitee_url": "https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git",
 >   "auto_update_git": true,
 >   "auto_start_docker": true,
 >   "auto_pull_image": true,

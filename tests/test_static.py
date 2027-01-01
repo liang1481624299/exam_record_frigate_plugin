@@ -60,6 +60,13 @@ class EntrypointsTest(unittest.TestCase):
             data = (ROOT / name).read_bytes()
             self.assertNotIn(b"\r\n", data, name + " 含 CRLF，Unix 下会 bad interpreter")
 
+    def test_gitee_fallback_source_configured(self):
+        gitee = "https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git"
+        self.assertIn(gitee, (BIN / "update.py").read_text(encoding="utf-8"))
+        self.assertIn(gitee, (BIN / "bootstrap_update.ps1").read_text(encoding="utf-8"))
+        for name in ("linux启动控制台.sh", "mac启动控制台.command"):
+            self.assertIn(gitee, (ROOT / name).read_text(encoding="utf-8"), name + " 缺少 Gitee 备用源")
+
 
 if __name__ == "__main__":
     unittest.main()

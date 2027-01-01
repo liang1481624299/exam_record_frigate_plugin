@@ -68,13 +68,21 @@ if ($dirty.Count -gt 0) {
 $before = (& $git -C $Root rev-parse --short HEAD 2>$null)
 if (-not $before) { $before = 'unknown' }
 $fetchOut = & $git -C $Root -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch origin --prune 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Say-Warn '拉取远程失败（网络或仓库不可达），先用当前版本继续启动'
-    exit 2
+if ($LASTEXITCODE -eq 0) {
+    $upstream = (& $git -C $Root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $upstream) { $upstream = 'origin/main' }
+} else {
+    $giteeUrl = $env:GITEE_REPO_URL
+    if (-not $giteeUrl) { $giteeUrl = 'https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git' }
+    Say-Info 'GitHub 不可达，尝试从国内备用源 Gitee 拉取源码…'
+    $giteeOut = & $git -C $Root -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch --no-tags $giteeUrl main 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Say-Warn '拉取远程失败（GitHub 与 Gitee 均不可达），先用当前版本继续启动'
+        exit 2
+    }
+    Say-Ok '已从 Gitee 国内源拉取源码'
+    $upstream = 'FETCH_HEAD'
 }
-
-$upstream = (& $git -C $Root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
-if ($LASTEXITCODE -ne 0 -or -not $upstream) { $upstream = 'origin/main' }
 $mergeOut = & $git -C $Root merge --ff-only $upstream 2>&1
 if ($LASTEXITCODE -ne 0) {
     Say-Warn '无法快进合并（可能存在本地提交或分叉），使用当前版本继续'

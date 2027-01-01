@@ -65,7 +65,8 @@ except Exception:        # noqa: BLE001
 
 DEFAULT_CONFIG = {
     "github_url": "https://github.com/liang1481624299/exam_record_frigate_plugin.git",
-    "gitee_url": "",
+    # 国内备用源：GitHub 不可达时从 Gitee 镜像拉取源码
+    "gitee_url": "https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git",
     "auto_update_git": True,
     "auto_start_docker": True,
     "auto_pull_image": True,
@@ -237,7 +238,9 @@ def ensure_git_repo(cfg, log):
         return True
     g = git_exe()
     env = _git_env()
-    source_url = (cfg.get("github_url") or "").strip()
+    github_url = (cfg.get("github_url") or "").strip()
+    gitee_url = (cfg.get("gitee_url") or "").strip()
+    source_url = github_url or gitee_url
     if not source_url:
         log("  未配置仓库地址，无法关联源码。")
         return False
@@ -245,9 +248,18 @@ def ensure_git_repo(cfg, log):
     looks_like_source = (PROJECT_ROOT / "bin" / "launcher.py").exists()
     if not looks_like_source:
         log("  首次运行：正在克隆源码仓库…")
-        rc = progress.run_live([g, "clone", "--depth", "1", "--progress", source_url,
-                                str(PROJECT_ROOT)], env=env, timeout=900)
-        return rc == 0
+        clone_sources = []
+        if gitee_url:
+            clone_sources.append(("Gitee 国内源", gitee_url))
+        if github_url:
+            clone_sources.append(("GitHub", github_url))
+        for name, url in clone_sources:
+            rc = progress.run_live([g, "clone", "--depth", "1", "--progress", url,
+                                    str(PROJECT_ROOT)], env=env, timeout=900)
+            if rc == 0:
+                return True
+            log(f"  {name} 克隆失败，尝试下一个源…")
+        return False
 
     log("  当前目录是压缩包解压版（无 .git），首次启动需要克隆/关联最新源码（仅拉取最新版本，下方实时显示下载进度）…")
     _backup_code_files(log)
@@ -259,13 +271,14 @@ def ensure_git_repo(cfg, log):
     run([g, "remote", "remove", "origin"], timeout=10, cwd=PROJECT_ROOT)
     run([g, "remote", "add", "origin", source_url], timeout=10, cwd=PROJECT_ROOT)
 
-    # 压缩包版优先走国内加速，再尝试 GitHub 直连 / Gitee
+    # 压缩包版：Gitee 国内源 + GitHub 加速/直连 测速后择优
     candidates = []
-    if cfg.get("gitee_url"):
-        candidates.append(("Gitee", cfg["gitee_url"]))
-    for px in GITHUB_PROXIES:
-        candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0], px + source_url))
-    candidates.append(("GitHub 直连", source_url))
+    if gitee_url:
+        candidates.append(("Gitee", gitee_url))
+    if github_url:
+        for px in GITHUB_PROXIES:
+            candidates.append(("GitHub 加速 " + px.split("//")[1].split("/")[0], px + github_url))
+        candidates.append(("GitHub 直连", github_url))
     candidates = _order_sources(candidates, log)
 
     fetched = False

@@ -34,9 +34,20 @@ if [ "${EXAM_LAUNCHER_UPDATED:-}" != "1" ]; then
     _dirty=$("$_GIT" -C "$ROOT" status --porcelain 2>/dev/null | grep -v '^??' || true)
     if [ -z "$_dirty" ]; then
       printf "  ◆ 第 1 步：先拉取最新源码（包括启动脚本）…\n"
+      _fetched=0
       if "$_GIT" -C "$ROOT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch origin --prune >/dev/null 2>&1; then
+        _fetched=1
         _up=$("$_GIT" -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
         [ -n "$_up" ] || _up="origin/main"
+      else
+        _gitee_url="${GITEE_REPO_URL:-https://gitee.com/liangdong_xu/exam_record_frigate_plugin.git}"
+        printf "  ◆ GitHub 不可达，尝试从国内备用源 Gitee 拉取源码…\n"
+        if "$_GIT" -C "$ROOT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch --no-tags "$_gitee_url" main >/dev/null 2>&1; then
+          _fetched=1
+          _up="FETCH_HEAD"
+        fi
+      fi
+      if [ "$_fetched" = "1" ]; then
         if "$_GIT" -C "$ROOT" merge --ff-only "$_up" >/dev/null 2>&1; then
           _after=$("$_GIT" -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
           if [ "$_before" != "$_after" ]; then
@@ -49,7 +60,7 @@ if [ "${EXAM_LAUNCHER_UPDATED:-}" != "1" ]; then
           printf "  ▲ 无法快进合并（本地提交或分叉），使用当前版本继续\n"
         fi
       else
-        printf "  ▲ 拉取远程失败（网络或仓库不可达），先用当前版本继续\n"
+        printf "  ▲ 拉取远程失败（GitHub 与 Gitee 均不可达），先用当前版本继续\n"
       fi
     else
       printf "  ▲ 检测到本地未提交改动，跳过脚本级拉取（后续由 launcher 备份后再更新）\n"
