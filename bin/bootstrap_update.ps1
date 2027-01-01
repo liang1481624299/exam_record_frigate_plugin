@@ -18,6 +18,9 @@ $candidates = @(
     (Join-Path $Root 'bin\tools\git\bin\git.exe'),
     (Join-Path $Root 'bin\tools\git\mingw64\bin\git.exe')
 )
+if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Git\cmd\git.exe') }
+if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Git\cmd\git.exe') }
+if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe') }
 foreach ($c in $candidates) {
     if (Test-Path -LiteralPath $c) { $git = $c; break }
 }
