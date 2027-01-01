@@ -1,0 +1,47 @@
+name: 同步到 Gitee
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: GitHub → Gitee
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 同步 refs 到 Gitee
+        env:
+          GITEE_REPO: liangdong_xu/exam_record_frigate_plugin
+          GITEE_SSH_PRIVATE_KEY: ${{ secrets.GITEE_SSH_PRIVATE_KEY }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GITEE_SSH_PRIVATE_KEY" ]; then
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            printf '%s\n' "$GITEE_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+            chmod 600 ~/.ssh/id_ed25519
+            ssh-keyscan -H gitee.com >> ~/.ssh/known_hosts 2>/dev/null
+            url="git@gitee.com:${GITEE_REPO}.git"
+          elif [ -n "$GITEE_TOKEN" ]; then
+            url="https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git"
+          else
+            echo "::notice::未配置 GITEE_SSH_PRIVATE_KEY 或 GITEE_TOKEN，跳过 Gitee 同步"
+            exit 0
+          fi
+          git remote remove gitee 2>/dev/null || true
+          git remote add gitee "$url"
+          git push --force --prune gitee "+refs/remotes/origin/*:refs/heads/*" "+refs/tags/*:refs/tags/*"

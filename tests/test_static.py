@@ -1,0 +1,65 @@
+# -*- coding: utf-8 -*-
+"""跨平台静态自检：CI 中运行，不依赖摄像头 / Docker / 网络。"""
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "bin"
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+log_report = load_module("log_report", BIN / "log_report.py")
+
+
+class SanitizeTest(unittest.TestCase):
+    def test_masks_credentials(self):
+        out = log_report.sanitize("password=hunter2 token: abcdef")
+        self.assertEqual(out, "password=<已脱敏> token=<已脱敏>")
+
+    def test_masks_github_tokens(self):
+        out = log_report.sanitize("token=ghp_abcdefghijklmnopqrstuvwxyz012345")
+        self.assertNotIn("ghp_", out)
+
+    def test_masks_public_ip_keeps_private(self):
+        out = log_report.sanitize("server 8.8.8.8:443 / 192.168.1.5 / 10.0.0.1")
+        self.assertIn("x.x.x.x:443", out)
+        self.assertIn("192.168.1.5", out)
+        self.assertIn("10.0.0.1", out)
+
+    def test_keeps_version_numbers(self):
+        self.assertEqual(log_report.sanitize("wsl: 3.0.5.0"), "wsl: 3.0.5.0")
+
+    def test_masks_windows_username(self):
+        out = log_report.sanitize(r"C:\Users\Shiroko\Desktop\x")
+        self.assertEqual(out, r"C:\Users\<USER>\Desktop\x")
+
+
+class EntrypointsTest(unittest.TestCase):
+    def test_expected_files_exist(self):
+        names = [
+            "Windows启动控制台.cmd", "Windows停止控制台.cmd",
+            "linux启动控制台.sh", "linux停止控制台.sh",
+            "mac启动控制台.command", "mac停止控制台.command",
+            "bin/launcher.py", "bin/server/app.py", "bin/log_report.py",
+        ]
+        missing = [n for n in names if not (ROOT / n).is_file()]
+        self.assertEqual(missing, [])
+
+    def test_unix_scripts_use_lf(self):
+        names = ("linux启动控制台.sh", "linux停止控制台.sh", "mac启动控制台.command", "mac停止控制台.command")
+        for name in names:
+            data = (ROOT / name).read_bytes()
+            self.assertNotIn(b"\r\n", data, name + " 含 CRLF，Unix 下会 bad interpreter")
+
+
+if __name__ == "__main__":
+    unittest.main()

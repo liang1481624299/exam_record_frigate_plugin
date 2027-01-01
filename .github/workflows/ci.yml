@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 静态检查（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 编译全部 Python 源码
+        run: python -m compileall -q bin tests
+
+      - name: 检查 Unix 启动脚本语法
+        if: runner.os != 'Windows'
+        run: bash -n linux启动控制台.sh linux停止控制台.sh mac启动控制台.command mac停止控制台.command
+
+      - name: 运行静态自检
+        run: python -m unittest discover -s tests -v
