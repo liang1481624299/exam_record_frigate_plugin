@@ -133,9 +133,9 @@ python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 
 - 所有运行日志统一写入项目根目录 `log/`，并按来源分类：`log/startup/`（launcher、环境自检 bootstrap、自动更新 update、WSL 安装）、`log/python/`（控制台 server.out/err、watchdog、auto_save、frigate_watchdog）、`log/frigate/`（Frigate 容器日志）、`log/capture/`（ffmpeg 摄像头采集）、`log/mediamtx/`、`log/docker/`。升级后首次启动会把旧版散落在 `bin/data/*.log` 的日志自动迁移到对应子目录；`log/` 已加入 `.gitignore`。
 - `launcher.py stop` 在正常停止后自动把整份 `log/` 目录下的所有分类日志与 `bin/data` 状态 JSON 合并脱敏后提交到一个 GitHub Issue；Frigate 容器日志由后台 `run_frigate_log.py` 持续采集。
-- 运行期间 `run_watchdog.py` 后台监控控制台接口与采集进程：连续卡住超过阈值（默认 30 秒，`EXAM_WATCHDOG_HANG_SECONDS` 可调）时自动上报一次；启动失败、环境自检失败、摄像头采集未就绪也会自动上报。
+- 运行期间 `run_watchdog.py` 后台监控控制台接口与采集进程：连续卡住超过阈值（默认 30 秒，`EXAM_WATCHDOG_HANG_SECONDS` 可调）时自动上报一次；启动失败、环境自检失败、摄像头采集未就绪也会自动上报。自动上报只通过 GitHub API 静默提交 Issue，成功或失败都不会打开浏览器；没有有效 token 时只保留本地报告并提示。
 - 自动提交依赖 token：放在 `bin/data/github_report.json`（`{"token":"github_pat_..."}`）或 `bin/data/github_report.txt`（纯文本），或环境变量 `EXAM_GITHUB_TOKEN`。该文件在 `.gitignore` 内，**不要把真实 token 提交到公开仓库**；发给测试者时请打包整个项目文件夹，让该文件随包带上。
-- 关闭自动上报：设置环境变量 `EXAM_AUTO_REPORT=0`。本地仍会保留报告在 `bin/data/reports/`；也可手动执行 `python bin/log_report.py --reason "问题描述"`。
+- 关闭自动上报：设置环境变量 `EXAM_AUTO_REPORT=0`。本地仍会保留报告在 `bin/data/reports/`；也可手动执行 `python bin/log_report.py --reason "问题描述"`（手动加 `--open` 才用浏览器打开预填页面）。
 
 ### 首次使用：ZIP 解压版与各平台运行时
 

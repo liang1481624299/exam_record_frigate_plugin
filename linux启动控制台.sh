@@ -166,7 +166,7 @@ if [ $RC -ne 0 ]; then
   echo
   printf "  ${RED}✖${RESET} 启动失败，退出码 %s。\n" "$RC"
   if [ -f "$ROOT/bin/log_report.py" ]; then
-    "$PY" "$ROOT/bin/log_report.py" --auto --open --reason "控制台启动失败" || true
+    "$PY" "$ROOT/bin/log_report.py" --auto --reason "控制台启动失败" || true
   fi
   if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
 fi

@@ -43,7 +43,7 @@ if "%ENV_RC%"=="3010" (
 if not "%ENV_RC%"=="0" (
   echo.
   echo   [错误] 环境自检未通过，请查看上方日志或使用离线部署包。
-  if exist "%ROOT%\bin\tools\python\python.exe" if exist "%ROOT%\bin\log_report.py" "%ROOT%\bin\tools\python\python.exe" "%ROOT%\bin\log_report.py" --auto --open --reason "Windows 环境自检失败"
+  if exist "%ROOT%\bin\tools\python\python.exe" if exist "%ROOT%\bin\log_report.py" "%ROOT%\bin\tools\python\python.exe" "%ROOT%\bin\log_report.py" --auto --reason "Windows 环境自检失败"
   pause
   exit /b 1
 )
@@ -67,7 +67,7 @@ set "PY=%ROOT%\bin\tools\python\python.exe"
 "%PY%" "%ROOT%\bin\launcher.py" start --capture %*
 set "APP_RC=%ERRORLEVEL%"
 if not "%APP_RC%"=="0" (
-  if exist "%ROOT%\bin\log_report.py" "%PY%" "%ROOT%\bin\log_report.py" --auto --open --reason "控制台启动失败"
+  if exist "%ROOT%\bin\log_report.py" "%PY%" "%ROOT%\bin\log_report.py" --auto --reason "控制台启动失败"
   pause
 )
 exit /b %APP_RC%

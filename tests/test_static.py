@@ -85,6 +85,10 @@ class EntrypointsTest(unittest.TestCase):
             self.assertIn(cat, log_paths.CATEGORIES)
         self.assertEqual(log_paths.rel_for("launcher.log"), "startup/launcher.log")
         self.assertEqual(log_paths.rel_for("mediamtx.log"), "mediamtx/mediamtx.log")
+        self.assertNotIn("open_browser=True", launcher)
+        self.assertIn("自动模式下不会打开浏览器", report)
+        for name in ("Windows启动控制台.cmd", "linux启动控制台.sh", "mac启动控制台.command"):
+            self.assertNotIn("--auto --open", (ROOT / name).read_text(encoding="utf-8"), name + " 自动上报不应打开浏览器")
         self.assertLessEqual(len(log_report._fit_issue_body("x" * 70000)), log_report.ISSUE_BODY_LIMIT)
 
 

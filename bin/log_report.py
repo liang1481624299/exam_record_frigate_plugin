@@ -3,8 +3,8 @@
 
 用法：
   python log_report.py                  # 打印报告摘要与预填好的 GitHub Issue 链接
-  python log_report.py --open           # 无 token 时用浏览器打开预填 Issue 页面
-  python log_report.py --auto --open --reason "控制台启动失败"
+  python log_report.py --open           # 无 token 时用浏览器打开预填 Issue 页面（仅手动模式）
+  python log_report.py --auto --reason "控制台启动失败"
   python log_report.py --dry-run        # 只在本地生成报告，不上报也不打开浏览器
 
 日志目录（项目根目录 log/，每次上报整份收集）：
@@ -25,8 +25,10 @@
   1) 环境变量 EXAM_GITHUB_TOKEN（或 GITHUB_TOKEN），需对仓库有 issue 写入权限；
   2) 文件 bin/data/github_report.json：{"token": "github_pat_xxx"}；
   3) 文件 bin/data/github_report.txt：直接写 token 纯文本。
-  没有 token 时会生成预填好的 GitHub New Issue 链接（--open 时自动打开浏览器），
-  人工确认后点击提交即可；日志在本地同时保存到 bin/data/reports/。
+  自动模式（--auto）只通过 GitHub API 提交 Issue，成功或失败都不会打开浏览器；
+  没有 token 或 token 无效时只保留本地报告并返回非零退出码。
+  手动模式没有 token 时会生成预填好的 GitHub New Issue 链接（加 --open 才打开浏览器）。
+  日志在本地同时保存到 bin/data/reports/。
 """
 import argparse
 import datetime as _dt
@@ -501,7 +503,7 @@ def main(argv=None):
     _stdout_setup()
     ap = argparse.ArgumentParser(description="收集并上报考试录像控制台日志到 GitHub")
     ap.add_argument("--auto", action="store_true", help="自动模式（启动失败时由启动脚本调用）")
-    ap.add_argument("--open", action="store_true", help="无 token 时打开浏览器填写预填 Issue")
+    ap.add_argument("--open", action="store_true", help="手动模式下无 token 时打开浏览器填写预填 Issue；自动模式忽略")
     ap.add_argument("--dry-run", action="store_true", help="只生成并在本地保存报告，不上报、不打开浏览器")
     ap.add_argument("--print", dest="do_print", action="store_true", help="打印完整报告正文")
     ap.add_argument("--reason", default="", help="上报原因/标题前缀")
@@ -527,7 +529,15 @@ def main(argv=None):
             print(f"[log_report] 已自动提交 GitHub Issue：{url}")
             return 0
         token_failed = True
-        print(f"[log_report] 自动提交失败（{sanitize(err)}），改走预填 Issue 页面", file=sys.stderr)
+        print(f"[log_report] 自动提交失败（{sanitize(err)}）", file=sys.stderr)
+    else:
+        print("[log_report] 未配置可用的 GitHub token", file=sys.stderr)
+
+    if args.auto:
+        print("[log_report] 自动模式下不会打开浏览器；日志已保存在本地报告目录", file=sys.stderr)
+        if saved:
+            print(f"[log_report] 本地报告：{saved}", file=sys.stderr)
+        return 1
 
     url = prefilled_issue_url(title, body)
     if len(url) > 7500:

@@ -113,16 +113,14 @@ def _auto_report_enabled():
     return os.environ.get("EXAM_AUTO_REPORT", "1").lower() not in ("0", "false", "no")
 
 
-def trigger_log_report(reason, open_browser=False, wait=False):
-    """调用 log_report.py 自动提交本次运行日志；有 token 时直接创建 GitHub Issue。"""
+def trigger_log_report(reason, wait=False):
+    """调用 log_report.py 自动静默提交日志到 GitHub Issue（只用 API，不打开浏览器）。"""
     if not _auto_report_enabled():
         return False
     reporter = ROOT / "log_report.py"
     if not reporter.exists():
         return False
     cmd = [sys.executable, str(reporter), "--auto", "--reason", reason]
-    if open_browser:
-        cmd.append("--open")
     try:
         if wait:
             return subprocess.run(cmd, cwd=str(ROOT), timeout=120).returncode == 0
@@ -961,8 +959,8 @@ def cmd_start(args):
         ui.keyval("控制台", URL)
         ui.info("Frigate 与控制台保持运行；页面会显示采集状态，摄像头恢复后重新点“开始考试”会自动重试采集。")
         if _auto_report_enabled():
-            if trigger_log_report("启动时摄像头采集未就绪", open_browser=True, wait=False):
-                ui.info("已触发自动日志上报，报告链接/浏览器页面稍后出现；也可手动运行 bin/log_report.py")
+            trigger_log_report("启动时摄像头采集未就绪", wait=False)
+            ui.info("已触发后台静默日志上报（GitHub API）；未配置有效 token 时仅保留本地报告，不会打开浏览器")
     else:
         write_run_session("running")
     ui.finish(f"控制台地址：{URL}")
@@ -1029,10 +1027,10 @@ def cmd_stop(args):
     if had_session and _auto_report_enabled():
         time.sleep(0.5)
         ui.info("正在把本次运行日志上传到 GitHub Issue…")
-        if trigger_log_report("运行结束自动上报（正常停止）", open_browser=False, wait=True):
+        if trigger_log_report("运行结束自动上报（正常停止）", wait=True):
             ui.ok("本次运行日志已自动上传")
         else:
-            ui.warn("自动日志上传未完成，本地报告保存在 bin/data/reports/")
+            ui.warn("自动日志上传未完成，本地报告保存在 bin/data/reports/（自动模式不会打开浏览器）")
     return 0
 
 
