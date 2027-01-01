@@ -7,9 +7,16 @@
   python log_report.py --auto --open --reason "控制台启动失败"
   python log_report.py --dry-run        # 只在本地生成报告，不上报也不打开浏览器
 
+自动触发：
+  - 启动脚本：环境自检失败 / 控制台启动失败；
+  - launcher.py：启动时摄像头采集未就绪；
+  - launcher.py stop：正常停止时上传本次运行全部日志；
+  - run_watchdog.py：运行中控制台无响应或考试采集意外停止（卡住）时上传。
+
 自动上报配置（任选其一）：
   1) 环境变量 EXAM_GITHUB_TOKEN（或 GITHUB_TOKEN），需对仓库有 issue 写入权限；
-  2) 文件 bin/data/github_report.json：{"token": "github_pat_xxx"}。
+  2) 文件 bin/data/github_report.json：{"token": "github_pat_xxx"}；
+  3) 文件 bin/data/github_report.txt：直接写 token 纯文本。
   没有 token 时会生成预填好的 GitHub New Issue 链接（--open 时自动打开浏览器），
   人工确认后点击提交即可；日志在本地同时保存到 bin/data/reports/。
 """
@@ -34,11 +41,14 @@ PROJECT_ROOT = ROOT.parent
 DATA = ROOT / "data"
 REPORT_DIR = DATA / "reports"
 REPO = "liang1481624299/exam_record_frigate_plugin"
-MAX_TOTAL = 60000
-MAX_FILE = 9000
+MAX_TOTAL = 46000
+MAX_FILE = 12000
 URL_BODY_LIMIT = 5200
+ISSUE_BODY_LIMIT = 64000
 
 LOG_FILES = [
+    "launcher.log",
+    "watchdog.log",
     "bootstrap.log",
     "update.log",
     "capture.log",
@@ -50,7 +60,15 @@ LOG_FILES = [
     "frigate_watchdog.log",
     "auto_save.log",
 ]
-JSON_FILES = ["update_status.json", "wsl_update.json", "capture_status.json"]
+JSON_FILES = [
+    "update_status.json",
+    "wsl_update.json",
+    "capture_status.json",
+    "exam_session.json",
+    "export_state.json",
+    "manual_record.json",
+    "run_session.json",
+]
 SETTINGS_KEYS = {
     "camera", "camera_name", "video_device", "mic", "microphone", "mic_name", "audio_device",
     "resolution", "width", "height", "input_codec", "fps", "bitrate", "bitrate_kbps",
@@ -169,6 +187,7 @@ def _whitelist_settings(obj, out, prefix=""):
 def collect_info():
     info = {
         "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "hostname": platform.node() or "unknown",
         "platform": platform.platform(),
         "system": platform.system(),
         "release": platform.release(),
@@ -220,6 +239,30 @@ def collect_settings():
     return {k: sanitize(v) for k, v in out.items()}
 
 
+def _discover_log_names():
+    """固定顺序优先，再自动补上 bin/data 下新增的所有 *.log，避免漏采。"""
+    names = []
+    for name in LOG_FILES:
+        if (DATA / name).exists() and name not in names:
+            names.append(name)
+    try:
+        for p in sorted(DATA.glob("*.log")):
+            if p.name not in names:
+                names.append(p.name)
+    except OSError:
+        pass
+    return names
+
+
+def _fit_issue_body(body, limit=ISSUE_BODY_LIMIT):
+    if len(body) <= limit:
+        return body
+    marker = "\n\n...（Issue 正文超出 GitHub 长度限制，中间部分已截断；完整报告见本地 bin/data/reports/）...\n\n"
+    keep_head = 2500
+    keep_tail = max(0, limit - keep_head - len(marker))
+    return body[:keep_head] + marker + body[-keep_tail:]
+
+
 def build_report(reason=""):
     info = collect_info()
     lines = []
@@ -227,10 +270,12 @@ def build_report(reason=""):
     lines.append("")
     lines.append("### 运行环境")
     lines.append("```")
+    env_lines = []
     for k, v in info.items():
         if k == "dirty":
             continue
-        lines.append(f"{k}: {v}")
+        env_lines.append(f"{k}: {v}")
+    lines.append(sanitize("\n".join(env_lines)))
     lines.append("```")
     if info.get("dirty"):
         lines.append("")
@@ -246,7 +291,7 @@ def build_report(reason=""):
         lines.append(json.dumps(settings, ensure_ascii=False, indent=2)[:2500])
         lines.append("```")
     used = 0
-    for name in LOG_FILES:
+    for name in _discover_log_names():
         p = DATA / name
         if not p.exists():
             continue
@@ -258,12 +303,13 @@ def build_report(reason=""):
             continue
         budget = min(MAX_FILE, max(1500, MAX_TOTAL - used))
         if used >= MAX_TOTAL:
-            lines.append(f"\n（总日志预算已满，省略 {name}）")
+            lines.append(f"\n（总日志预算已满，省略 {name}，原始文件大小 {size} 字节）")
             continue
         block = _read_text(p, budget)
         used += len(block)
+        note = f"（原始文件 {size} 字节，已脱敏；受单文件/总预算限制展示末尾）"
         lines.append("")
-        lines.append(f"### 日志：bin/data/{name}（末尾，已脱敏）")
+        lines.append(f"### 日志：bin/data/{name}{note}")
         lines.append("```")
         lines.append(block.strip())
         lines.append("```")
@@ -279,10 +325,9 @@ def build_report(reason=""):
                     if isinstance(raw.get(big), list) and len(raw[big]) > 20:
                         raw[big] = raw[big][-5:]
             text = sanitize(json.dumps(raw, ensure_ascii=False, indent=2))
-            lines.append("")
-            lines.append(f"### 状态：bin/data/{name}")
+            lines.append("### 状态：bin/data/" + name)
             lines.append("```json")
-            lines.append(text[:3000])
+            lines.append(text[:2000])
             lines.append("```")
         except Exception:
             continue
@@ -291,7 +336,7 @@ def build_report(reason=""):
     lines.append(f"- 时间：{info['time']}")
     lines.append(f"- 原因：{sanitize(reason) or '用户手动上报'}")
     lines.append("- 本报告由 exam_record_frigate_plugin/bin/log_report.py 自动生成，敏感信息已脱敏。")
-    body = "\n".join(lines)
+    body = _fit_issue_body("\n".join(lines))
     title = sanitize(reason) or "启动/运行异常自动报告"
     title = f"[自动上报] {title} | {info.get('system', '')} | {info.get('commit', 'unknown')}"
     return title, body, info
@@ -302,11 +347,25 @@ def _token():
         v = (os.environ.get(k) or "").strip()
         if v:
             return v
-    p = DATA / "github_report.json"
-    if p.exists():
+    for name in ("github_report.json", "github_report.txt"):
+        p = DATA / name
+        if not p.exists():
+            continue
         try:
-            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
-            v = str(cfg.get("token") or cfg.get("github_token") or "").strip()
+            raw = p.read_text(encoding="utf-8-sig")
+            v = ""
+            if p.suffix.lower() == ".json":
+                cfg = json.loads(raw)
+                v = str(cfg.get("token") or cfg.get("github_token") or "").strip()
+            else:
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if line.lower().startswith(("token=", "github_token=")):
+                        line = line.split("=", 1)[1].strip()
+                    v = line.strip().strip("\"'")
+                    break
             if v:
                 return v
         except Exception:
@@ -330,6 +389,7 @@ def prefilled_issue_url(title, body):
 
 def post_issue(token, title, body):
     url = f"https://api.github.com/repos/{REPO}/issues"
+    body = _fit_issue_body(body)
     payload = json.dumps({"title": title[:120], "body": body}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST")
     req.add_header("Authorization", f"Bearer {token}")
@@ -420,11 +480,13 @@ def main(argv=None):
         return 0
 
     token = (args.token or "").strip() or _token()
+    token_failed = False
     if token:
         ok, url, err = post_issue(token, title, body)
         if ok:
             print(f"[log_report] 已自动提交 GitHub Issue：{url}")
             return 0
+        token_failed = True
         print(f"[log_report] 自动提交失败（{sanitize(err)}），改走预填 Issue 页面", file=sys.stderr)
 
     url = prefilled_issue_url(title, body)
@@ -437,7 +499,7 @@ def main(argv=None):
     if args.open:
         opened = open_url(url)
         print(f"[log_report] 浏览器打开结果：{'成功' if opened else '未打开（可手动复制上面的链接）'}")
-    return 0 if (token or args.open or args.dry_run) else 0
+    return 1 if token_failed else 0
 
 
 if __name__ == "__main__":

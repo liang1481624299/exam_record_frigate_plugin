@@ -44,6 +44,7 @@
 | **首次关联与自动更新** | ZIP 解压版（无 `.git`）首次启动自动 `git init` 关联官方仓库、备份现有代码后拉取最新 `main` 并对齐；已是 Git 仓库则启动时先走国内可用的 GitHub 加速源（gh-proxy / ghproxy.net / ghfast.top），再回退 GitHub 直连与 Gitee；本地改动先备份 patch + `git stash`，冲突以远程为准并保留备份；仅 CRLF 噪声自动规范化；考试进行中自动跳过更新；Windows/macOS/Linux 根启动脚本会先自复制到临时目录再执行，更新不会覆盖正在运行的批处理/终端脚本 |
 | **环境自补齐与实时进度** | 统一彩色终端界面、步骤进度条与下载进度条；自动发现并拉起容器运行时（Kiri / Docker Desktop / OrbStack / Colima / Rancher / Podman / 原生 Docker 均可，Windows Docker Desktop；macOS/Linux 无可用运行时时默认下载安装官方 Docker Desktop，Linux 服务器安装 Docker Engine）；所有多源下载先并行测速再按速度选择最快源，按需补齐便携 Python、MinGit、FFmpeg、mediamtx；仅系统级安装/启动时按需提权，不整体以 root 运行 |
 | **容错** | 单线程导出队列、失败重试、等待尾段保护、配置与 `exam_zone` 跨重启保留；每次启动重置业务状态，历史导出归档不丢文件 |
+| **自动日志上报** | 启动失败、摄像头采集异常、正常停止（每次运行结束）或运行中卡住（控制台无响应 / 考试录制中采集进程退出）时，自动收集 `bin/data` 全部日志与状态 JSON、脱敏后合并成一个 Issue 提交；token 放 `bin/data/github_report.json` 或 `.txt`，随项目文件夹分发，不进公开仓库 |
 | **账号与考场下发** | **预留功能，默认不启用**：已预留 `/api/account/status|login|logout|exam-info` 与前端卡片；后续接服务端下发操作员、考场、场次与名单 |
 
 ## 技术架构
@@ -128,6 +129,13 @@ python bin/smoke_test.py --seconds 12 # 自动冒烟：开始考试→录制→�
 python bin/make_offline_bundle.py --with-image  # 生成离线部署包
 ```
 
+**自动日志上报（Issue）**
+
+- 每次 `launcher.py start` 会把控制台输出写入 `bin/data/launcher.log`；`launcher.py stop` 在正常停止后自动把本次运行全部日志（含 `launcher.log`、`watchdog.log`、`bootstrap.log`、`update.log`、`capture.log`、`mediamtx.log`、`server.*.log`、`auto_save.log` 等全部 `bin/data/*.log` 及状态 JSON）合并脱敏后提交到一个 GitHub Issue。
+- 运行期间 `run_watchdog.py` 后台监控控制台接口与采集进程：连续卡住超过阈值（默认 30 秒，`EXAM_WATCHDOG_HANG_SECONDS` 可调）时自动上报一次；启动失败、环境自检失败、摄像头采集未就绪也会自动上报。
+- 自动提交依赖 token：放在 `bin/data/github_report.json`（`{"token":"github_pat_..."}`）或 `bin/data/github_report.txt`（纯文本），或环境变量 `EXAM_GITHUB_TOKEN`。该文件在 `.gitignore` 内，**不要把真实 token 提交到公开仓库**；发给测试者时请打包整个项目文件夹，让该文件随包带上。
+- 关闭自动上报：设置环境变量 `EXAM_AUTO_REPORT=0`。本地仍会保留报告在 `bin/data/reports/`；也可手动执行 `python bin/log_report.py --reason "问题描述"`。
+
 ### 首次使用：ZIP 解压版与各平台运行时
 
 **为什么 ZIP 下载后第一次启动会「克隆源码」？**
@@ -188,6 +196,8 @@ exam_record_frigate_plugin/                （Windows: D:\exam_record_frigate_pl
 ├─ README.md                 项目说明（GitHub 首页展示）
 └─ bin/                       运行必需程序、工具与内部目录
    ├─ launcher.py             跨平台启动主程序（start/stop/status/restart/doctor）
+   ├─ log_report.py           日志收集、脱敏与 GitHub Issue 自动上报
+   ├─ run_watchdog.py         运行期看门狗（控制台无响应/采集停摆自动上报）
    ├─ docker_runtime.py       容器运行时发现 / 拉起 / 架构探测（Docker/Kiri/OrbStack/Colima）
    ├─ tools_bootstrap.py      ffmpeg / ffprobe / mediamtx / git / python 版本检查与便携补齐
    ├─ progress.py             下载 / 拉取实时进度条、流式校验与多源回退

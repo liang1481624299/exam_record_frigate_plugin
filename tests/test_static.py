@@ -50,6 +50,7 @@ class EntrypointsTest(unittest.TestCase):
             "linux启动控制台.sh", "linux停止控制台.sh",
             "mac启动控制台.command", "mac停止控制台.command",
             "bin/launcher.py", "bin/server/app.py", "bin/log_report.py",
+            "bin/run_watchdog.py",
         ]
         missing = [n for n in names if not (ROOT / n).is_file()]
         self.assertEqual(missing, [])
@@ -66,6 +67,19 @@ class EntrypointsTest(unittest.TestCase):
         self.assertIn(gitee, (BIN / "bootstrap_update.ps1").read_text(encoding="utf-8"))
         for name in ("linux启动控制台.sh", "mac启动控制台.command"):
             self.assertIn(gitee, (ROOT / name).read_text(encoding="utf-8"), name + " 缺少 Gitee 备用源")
+
+    def test_auto_log_report_wiring(self):
+        launcher = (BIN / "launcher.py").read_text(encoding="utf-8")
+        self.assertIn("run_watchdog.py", launcher)
+        self.assertIn("运行结束自动上报（正常停止）", launcher)
+        self.assertIn("launcher.log", launcher)
+        watchdog = (BIN / "run_watchdog.py").read_text(encoding="utf-8")
+        self.assertIn("控制台服务无响应或已退出", watchdog)
+        self.assertIn("考试录制中采集进程未运行", watchdog)
+        report = (BIN / "log_report.py").read_text(encoding="utf-8")
+        self.assertIn("github_report.txt", report)
+        self.assertIn("_discover_log_names", report)
+        self.assertLessEqual(len(log_report._fit_issue_body("x" * 70000)), log_report.ISSUE_BODY_LIMIT)
 
 
 if __name__ == "__main__":

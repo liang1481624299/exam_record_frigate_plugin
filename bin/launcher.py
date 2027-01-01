@@ -43,10 +43,141 @@ DATA = ROOT / "data"                            # 运行期数据统一收在 bi
 SERVER_PID = DATA / "server.pid"
 CAPTURE_PID = DATA / "capture.pid"
 MEDIAMTX_PID = DATA / "mediamtx.pid"
+WATCHDOG_PID = DATA / "watchdog.pid"
+SESSION_FILE = DATA / "run_session.json"
+LAUNCHER_LOG = DATA / "launcher.log"
 # 允许用 EXAM_PORT 覆盖（多实例/排障测试）；默认 8899 不变
 PORT = int(os.environ.get("EXAM_PORT", "8899"))
 URL = f"http://127.0.0.1:{PORT}"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+
+class _Tee:
+    """同时写控制台和 launcher.log，保证每次运行的控制台输出也能随日志上报。"""
+
+    def __init__(self, stream, fp):
+        self._stream = stream
+        self._fp = fp
+
+    def write(self, data):
+        if data is None:
+            return 0
+        text = data if isinstance(data, str) else str(data)
+        try:
+            self._stream.write(text)
+        except Exception:
+            pass
+        try:
+            self._fp.write(text)
+            self._fp.flush()
+        except Exception:
+            pass
+        return len(text)
+
+    def flush(self):
+        for obj in (self._stream, self._fp):
+            try:
+                obj.flush()
+            except Exception:
+                pass
+
+    def isatty(self):
+        try:
+            return self._stream.isatty()
+        except Exception:
+            return False
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _init_launcher_log():
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        fp = open(LAUNCHER_LOG, "w", encoding="utf-8", errors="replace")
+        fp.write(f"=== launcher start {time.strftime('%Y-%m-%d %H:%M:%S')} | port={PORT} ===\n")
+        fp.flush()
+        sys.stdout = _Tee(sys.stdout, fp)
+        sys.stderr = _Tee(sys.stderr, fp)
+    except Exception:
+        pass
+
+
+def _auto_report_enabled():
+    return os.environ.get("EXAM_AUTO_REPORT", "1").lower() not in ("0", "false", "no")
+
+
+def trigger_log_report(reason, open_browser=False, wait=False):
+    """调用 log_report.py 自动提交本次运行日志；有 token 时直接创建 GitHub Issue。"""
+    if not _auto_report_enabled():
+        return False
+    reporter = ROOT / "log_report.py"
+    if not reporter.exists():
+        return False
+    cmd = [sys.executable, str(reporter), "--auto", "--reason", reason]
+    if open_browser:
+        cmd.append("--open")
+    try:
+        if wait:
+            return subprocess.run(cmd, cwd=str(ROOT), timeout=120).returncode == 0
+        kw = {"cwd": str(ROOT), "stdin": subprocess.DEVNULL}
+        if IS_WIN:
+            kw["creationflags"] = CREATE_NO_WINDOW
+        subprocess.Popen(cmd, **kw)
+        return True
+    except Exception as e:  # noqa: BLE001
+        try:
+            ui.warn("自动日志上报启动失败：" + str(e)[:120])
+        except Exception:
+            pass
+        return False
+
+
+def write_run_session(state="running", degraded_msg=""):
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        started_at = time.time()
+        started_at_text = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            if SESSION_FILE.exists():
+                old = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+                started_at = old.get("started_at", started_at)
+                started_at_text = old.get("started_at_text", started_at_text)
+        except Exception:
+            pass
+        info = {
+            "started_at": started_at,
+            "started_at_text": started_at_text,
+            "updated_at": time.time(),
+            "port": PORT,
+            "state": state,
+            "degraded": degraded_msg,
+        }
+        SESSION_FILE.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def spawn_watchdog():
+    script = ROOT / "run_watchdog.py"
+    if not script.exists():
+        return
+    try:
+        kill_pid_file(WATCHDOG_PID)
+        env = os.environ.copy()
+        env["EXAM_PORT"] = str(PORT)
+        kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+              "stdin": subprocess.DEVNULL, "cwd": str(ROOT), "env": env}
+        if IS_WIN:
+            kw["creationflags"] = CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(script), "--port", str(PORT)], **kw)
+    except Exception as e:  # noqa: BLE001
+        try:
+            ui.warn("看门狗启动失败：" + str(e)[:120])
+        except Exception:
+            pass
 
 
 def ensure_docker_path():
@@ -625,6 +756,7 @@ def sync_frigate_admin_password():
 
 
 def cmd_start(args):
+    _init_launcher_log()
     ui.banner("考试录像控制台", "跨平台启动器 · exam_record_frigate_plugin")
     tools_retry = True
     if os.environ.get("EXAM_SKIP_UPDATE") not in ("1", "true", "True"):
@@ -729,6 +861,10 @@ def cmd_start(args):
         return 1
     ui.ok("控制台服务已就绪")
 
+    # 先写入本次运行会话并启动看门狗：正常停止时上传整轮日志，卡住时自动上报
+    write_run_session("starting")
+    spawn_watchdog()
+
     degraded_msg = ""
     ui.step(4, 4, "启动摄像头采集")
     if "--no-capture" in args:
@@ -790,21 +926,14 @@ def cmd_start(args):
         else:
             ui.info("未能自动打开浏览器，请手动访问 " + URL)
     if degraded_msg:
+        write_run_session("degraded", degraded_msg)
         ui.keyval("控制台", URL)
         ui.info("Frigate 与控制台保持运行；页面会显示采集状态，摄像头恢复后重新点“开始考试”会自动重试采集。")
-        if os.environ.get("EXAM_AUTO_REPORT", "1") not in ("0", "false", "False"):
-            try:
-                reporter = ROOT / "log_report.py"
-                if reporter.exists():
-                    kw = {"cwd": str(ROOT), "stdin": subprocess.DEVNULL}
-                    if IS_WIN:
-                        kw["creationflags"] = CREATE_NO_WINDOW
-                    subprocess.Popen([sys.executable, str(reporter), "--auto", "--open",
-                                      "--reason", "启动时摄像头采集未就绪"], **kw)
-                    ui.info("已触发自动日志上报，报告链接/浏览器页面稍后出现；也可手动运行 bin/log_report.py")
-            except Exception as e:  # noqa: BLE001
-                ui.warn("自动日志上报启动失败：" + str(e)[:120])
-        return 0
+        if _auto_report_enabled():
+            if trigger_log_report("启动时摄像头采集未就绪", open_browser=True, wait=False):
+                ui.info("已触发自动日志上报，报告链接/浏览器页面稍后出现；也可手动运行 bin/log_report.py")
+    else:
+        write_run_session("running")
     ui.finish(f"控制台地址：{URL}")
     return 0
 
@@ -841,6 +970,13 @@ def open_browser(url):
 
 def cmd_stop(args):
     ui.banner("考试录像控制台", "正在停止服务")
+    # 先停看门狗并标记会话结束，避免正常停止被误判为“卡住”
+    kill_pid_file(WATCHDOG_PID)
+    had_session = SESSION_FILE.exists()
+    try:
+        SESSION_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
     try:
         api_post("/api/capture/stop", timeout=3)
     except Exception:
@@ -858,6 +994,13 @@ def cmd_stop(args):
             if (r.stdout or "").strip():
                 run(["docker", "rm", "-f", "frigate"], timeout=60)
             ui.ok("已停止 Frigate 容器")
+    if had_session and _auto_report_enabled():
+        time.sleep(0.5)
+        ui.info("正在把本次运行日志上传到 GitHub Issue…")
+        if trigger_log_report("运行结束自动上报（正常停止）", open_browser=False, wait=True):
+            ui.ok("本次运行日志已自动上传")
+        else:
+            ui.warn("自动日志上传未完成，本地报告保存在 bin/data/reports/")
     return 0
 
 
