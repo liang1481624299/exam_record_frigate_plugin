@@ -385,6 +385,16 @@ def git_update(cfg, log):
         info["message"] = "已关闭自动更新代码"
         return info
 
+    # 启动脚本第 1 步已经在打开脚本的第一时间拉取过最新源码（含脚本自身）。
+    if os.environ.get("EXAM_SOURCE_PREUPDATED") == "1":
+        gi0 = git_info()
+        sha = gi0.get("commit") or "unknown"
+        info.update({"ok": True, "updated": False, "before": sha, "after": sha,
+                     "source": "startup-script",
+                     "message": f"启动脚本第 1 步已拉取最新源码（{sha}）"})
+        log("[更新] " + info["message"])
+        return info
+
     gi = git_info()
     if not gi.get("ok"):
         # 压缩包解压版：先尝试首次关联，再重新检查
@@ -498,6 +508,19 @@ def ensure_wsl_updated(log=print):
     """Windows：源码更新完成后执行 wsl --update，避免 Docker Desktop 因 WSL 过旧起不来。"""
     if not IS_WIN:
         return {"ok": True, "message": "非 Windows，跳过 WSL 更新"}
+    # 启动脚本第 2 步（bootstrap_env.ps1）已先检查/更新过 WSL（优先国内镜像），
+    # 10 分钟内不重复触发 wsl --update / 提权。
+    try:
+        marker = DATA / "wsl_update.json"
+        if marker.exists():
+            st = json.loads(marker.read_text(encoding="utf-8-sig"))
+            age = time.time() - float(st.get("ts", 0))
+            if 0 <= age <= 600 and st.get("status") in ("ok", "skip"):
+                msg = st.get("message") or "启动脚本已检查 WSL"
+                log("[更新] " + msg + "（启动脚本已处理，跳过重复更新）")
+                return {"ok": True, "message": msg, "from_bootstrap": True}
+    except Exception:
+        pass
     wsl = shutil.which("wsl.exe") or shutil.which("wsl")
     if not wsl:
         log("[更新] 未检测到 wsl.exe，跳过 WSL 更新（将由 Docker Desktop 安装流程处理）")

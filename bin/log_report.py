@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""收集考试录像控制台的诊断日志并上报到 GitHub Issue。
+
+用法：
+  python log_report.py                  # 打印报告摘要与预填好的 GitHub Issue 链接
+  python log_report.py --open           # 无 token 时用浏览器打开预填 Issue 页面
+  python log_report.py --auto --open --reason "控制台启动失败"
+  python log_report.py --dry-run        # 只在本地生成报告，不上报也不打开浏览器
+
+自动上报配置（任选其一）：
+  1) 环境变量 EXAM_GITHUB_TOKEN（或 GITHUB_TOKEN），需对仓库有 issue 写入权限；
+  2) 文件 bin/data/github_report.json：{"token": "github_pat_xxx"}。
+  没有 token 时会生成预填好的 GitHub New Issue 链接（--open 时自动打开浏览器），
+  人工确认后点击提交即可；日志在本地同时保存到 bin/data/reports/。
+"""
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = ROOT.parent
+DATA = ROOT / "data"
+REPORT_DIR = DATA / "reports"
+REPO = "liang1481624299/exam_record_frigate_plugin"
+MAX_TOTAL = 60000
+MAX_FILE = 9000
+URL_BODY_LIMIT = 5200
+
+LOG_FILES = [
+    "bootstrap.log",
+    "update.log",
+    "capture.log",
+    "capture.prev.log",
+    "mediamtx.log",
+    "server.err.log",
+    "server.out.log",
+    "mfcap_build.log",
+    "frigate_watchdog.log",
+    "auto_save.log",
+]
+JSON_FILES = ["update_status.json", "wsl_update.json", "capture_status.json"]
+SETTINGS_KEYS = {
+    "camera", "camera_name", "mic", "microphone", "mic_name", "resolution", "fps",
+    "bitrate", "bitrate_kbps", "encoder", "video_encoder", "audio_enabled", "record_audio",
+}
+
+
+def _stdout_setup():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def _portable_git():
+    candidates = [
+        ROOT / "tools" / "git" / "cmd" / "git.exe",
+        ROOT / "tools" / "git" / "bin" / "git",
+        ROOT / "tools" / "git" / "git",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return shutil.which("git")
+
+
+def _run_short(cmd, timeout=8, cwd=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd or str(PROJECT_ROOT))
+        raw = (r.stdout or b"") + b"\n" + (r.stderr or b"")
+        if raw.count(b"\x00") > max(4, len(raw) // 8):
+            text = raw.decode("utf-16-le", errors="replace")
+        else:
+            text = raw.decode("utf-8", errors="replace")
+        return r.returncode, text.replace("\x00", "").strip()
+    except Exception as e:  # noqa: BLE001
+        return 1, str(e)
+
+
+def _mask_ip(match):
+    ip = match.group(0)
+    parts = ip.split(".")
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except Exception:
+        return "x.x.x.x"
+    if a == 127 or a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31):
+        return ip
+    return "x.x.x.x"
+
+
+def sanitize(text):
+    if not text:
+        return ""
+    s = str(text)
+    # 常见凭据形态
+    s = re.sub(r"(?i)(password|passwd|pwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*([^\s,;\"']+)",
+               r"\1=<已脱敏>", s)
+    s = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+", r"\1<已脱敏>", s)
+    s = re.sub(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", "<github-token>", s)
+    s = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "<github-token>", s)
+    s = re.sub(r"([?&](?:k|token|key|password|pwd|secret)=)[^&\s]+", r"\1<已脱敏>", s, flags=re.I)
+    # 本机用户名路径
+    s = re.sub(r"(?i)\b([A-Za-z]):\\Users\\[^\\\s\"']+", r"\1:\\Users\\<USER>", s)
+    s = re.sub(r"(/Users/)[^/\s\"']+", r"\1<USER>", s)
+    s = re.sub(r"(/home/)[^/\s\"']+", r"\1<USER>", s)
+    # 公网 IPv4 脱敏，保留本机/内网地址便于排查
+    s = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", _mask_ip, s)
+    return s
+
+
+def _tail(text, limit):
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    head = text[:1200]
+    tail = text[-(limit - 1400):]
+    return head + "\n...（中间省略）...\n" + tail
+
+
+def _read_text(path, limit=MAX_FILE):
+    try:
+        raw = path.read_bytes()
+        if raw.count(b"\x00") > max(4, len(raw) // 8):
+            text = raw.decode("utf-16-le", errors="replace")
+        else:
+            text = raw.decode("utf-8-sig", errors="replace")
+        return _tail(sanitize(text.replace("\x00", "")), limit)
+    except Exception as e:  # noqa: BLE001
+        return f"（读取失败：{e}）"
+
+
+def _whitelist_settings(obj, out, prefix=""):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                _whitelist_settings(v, out, prefix + str(k) + ".")
+            elif str(k) in SETTINGS_KEYS:
+                out[prefix + str(k)] = v
+    elif isinstance(obj, list):
+        for item in obj[:5]:
+            _whitelist_settings(item, out, prefix)
+
+
+def collect_info():
+    info = {
+        "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "python": sys.version.split()[0],
+    }
+    git = _portable_git()
+    if git:
+        rc, sha = _run_short([git, "-C", str(PROJECT_ROOT), "rev-parse", "--short", "HEAD"])
+        info["commit"] = sha if rc == 0 else "unknown"
+        rc2, branch = _run_short([git, "-C", str(PROJECT_ROOT), "rev-parse", "--abbrev-ref", "HEAD"])
+        info["branch"] = branch if rc2 == 0 else "unknown"
+        rc3, st = _run_short([git, "-C", str(PROJECT_ROOT), "status", "--porcelain"])
+        info["dirty"] = sanitize(st)[:2000] if rc3 == 0 else ""
+    else:
+        info["commit"] = "unknown"
+        info["branch"] = "unknown"
+        info["dirty"] = ""
+    docker = shutil.which("docker")
+    if docker:
+        rc, dv = _run_short([docker, "--version"], timeout=6)
+        info["docker_cli"] = dv if rc == 0 else "unknown"
+        rc, sv = _run_short([docker, "info", "--format", "{{.ServerVersion}}"], timeout=8)
+        info["docker_server"] = sv if rc == 0 and sv else "未就绪"
+    else:
+        info["docker_cli"] = "未安装"
+        info["docker_server"] = "未安装"
+    if platform.system() == "Windows":
+        rc, wv = _run_short(["wsl.exe", "--version"], timeout=8)
+        if rc == 0 and wv:
+            m = re.search(r"(?im)WSL\s*(?:version|版本)\s*[:：]?\s*([0-9.]+)", wv)
+            info["wsl"] = m.group(1) if m else "；".join(wv.splitlines()[:2])
+        else:
+            info["wsl"] = "未安装或不可用"
+    return info
+
+
+def collect_settings():
+    out = {}
+    for name in ("settings.json", "config.json"):
+        p = DATA / name
+        if not p.exists():
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+            _whitelist_settings(raw, out)
+        except Exception:
+            continue
+    return {k: sanitize(v) for k, v in out.items()}
+
+
+def build_report(reason=""):
+    info = collect_info()
+    lines = []
+    lines.append("## 自动生成的问题报告" + (f"（{sanitize(reason)}）" if reason else ""))
+    lines.append("")
+    lines.append("### 运行环境")
+    lines.append("```")
+    for k, v in info.items():
+        if k == "dirty":
+            continue
+        lines.append(f"{k}: {v}")
+    lines.append("```")
+    if info.get("dirty"):
+        lines.append("")
+        lines.append("### 本地未提交改动（git status --porcelain）")
+        lines.append("```")
+        lines.append(info["dirty"])
+        lines.append("```")
+    settings = collect_settings()
+    if settings:
+        lines.append("")
+        lines.append("### 采集配置（已脱敏）")
+        lines.append("```json")
+        lines.append(json.dumps(settings, ensure_ascii=False, indent=2)[:2500])
+        lines.append("```")
+    used = 0
+    for name in LOG_FILES:
+        p = DATA / name
+        if not p.exists():
+            continue
+        try:
+            size = p.stat().st_size
+        except Exception:
+            size = 0
+        if size <= 0:
+            continue
+        budget = min(MAX_FILE, max(1500, MAX_TOTAL - used))
+        if used >= MAX_TOTAL:
+            lines.append(f"\n（总日志预算已满，省略 {name}）")
+            continue
+        block = _read_text(p, budget)
+        used += len(block)
+        lines.append("")
+        lines.append(f"### 日志：bin/data/{name}（末尾，已脱敏）")
+        lines.append("```")
+        lines.append(block.strip())
+        lines.append("```")
+    for name in JSON_FILES:
+        p = DATA / name
+        if not p.exists():
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+            # 去掉可能很长的列表，只保留关键状态
+            if isinstance(raw, dict):
+                for big in ("files", "segments", "exports", "history"):
+                    if isinstance(raw.get(big), list) and len(raw[big]) > 20:
+                        raw[big] = raw[big][-5:]
+            text = sanitize(json.dumps(raw, ensure_ascii=False, indent=2))
+            lines.append("")
+            lines.append(f"### 状态：bin/data/{name}")
+            lines.append("```json")
+            lines.append(text[:3000])
+            lines.append("```")
+        except Exception:
+            continue
+    lines.append("")
+    lines.append("### 上报信息")
+    lines.append(f"- 时间：{info['time']}")
+    lines.append(f"- 原因：{sanitize(reason) or '用户手动上报'}")
+    lines.append("- 本报告由 exam_record_frigate_plugin/bin/log_report.py 自动生成，敏感信息已脱敏。")
+    body = "\n".join(lines)
+    title = sanitize(reason) or "启动/运行异常自动报告"
+    title = f"[自动上报] {title} | {info.get('system', '')} | {info.get('commit', 'unknown')}"
+    return title, body, info
+
+
+def _token():
+    for k in ("EXAM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            return v
+    p = DATA / "github_report.json"
+    if p.exists():
+        try:
+            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+            v = str(cfg.get("token") or cfg.get("github_token") or "").strip()
+            if v:
+                return v
+        except Exception:
+            pass
+    return ""
+
+
+def _url_friendly_body(body):
+    if len(body) <= URL_BODY_LIMIT:
+        return body
+    keep_head = 1800
+    keep_tail = URL_BODY_LIMIT - keep_head - 120
+    return body[:keep_head] + "\n\n...（正文较长已截断，完整报告已保存在 bin/data/reports/）...\n\n" + body[-keep_tail:]
+
+
+def prefilled_issue_url(title, body):
+    # GitHub 预填链接对中文等非 ASCII 也需要百分号编码；换行用 %0A 更稳定
+    q = urllib.parse.urlencode({"title": title[:120], "body": _url_friendly_body(body)})
+    return f"https://github.com/{REPO}/issues/new?{q}"
+
+
+def post_issue(token, title, body):
+    url = f"https://api.github.com/repos/{REPO}/issues"
+    payload = json.dumps({"title": title[:120], "body": body}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, method="POST")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("Content-Type", "application/json; charset=utf-8")
+    req.add_header("User-Agent", "exam-record-frigate-plugin-log-reporter")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            return True, data.get("html_url") or data.get("url") or "created", ""
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        return False, "", f"HTTP {e.code}: {detail}"
+    except Exception as e:  # noqa: BLE001
+        return False, "", str(e)[:300]
+
+
+def save_report(title, body):
+    try:
+        REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        p = REPORT_DIR / f"report_{ts}.md"
+        p.write_text(body, encoding="utf-8")
+        # 仅保留最近 20 份
+        files = sorted(REPORT_DIR.glob("report_*.md"), key=lambda x: x.stat().st_mtime, reverse=True)
+        for old in files[20:]:
+            try:
+                old.unlink()
+            except Exception:
+                pass
+        return p
+    except Exception:
+        return None
+
+
+def open_url(url):
+    try:
+        import webbrowser
+        if webbrowser.open(url, new=2):
+            return True
+    except Exception:
+        pass
+    if platform.system() == "Windows":
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True
+        except Exception:
+            pass
+    elif platform.system() == "Darwin":
+        try:
+            return subprocess.call(["open", url], timeout=10) == 0
+        except Exception:
+            pass
+    else:
+        for cmd in (["xdg-open", url], ["gio", "open", url]):
+            try:
+                return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, start_new_session=True) is not None
+            except Exception:
+                continue
+    return False
+
+
+def main(argv=None):
+    _stdout_setup()
+    ap = argparse.ArgumentParser(description="收集并上报考试录像控制台日志到 GitHub")
+    ap.add_argument("--auto", action="store_true", help="自动模式（启动失败时由启动脚本调用）")
+    ap.add_argument("--open", action="store_true", help="无 token 时打开浏览器填写预填 Issue")
+    ap.add_argument("--dry-run", action="store_true", help="只生成并在本地保存报告，不上报、不打开浏览器")
+    ap.add_argument("--print", dest="do_print", action="store_true", help="打印完整报告正文")
+    ap.add_argument("--reason", default="", help="上报原因/标题前缀")
+    ap.add_argument("--token", default="", help="GitHub token（默认读环境变量或 data/github_report.json）")
+    args = ap.parse_args(argv)
+
+    reason = args.reason or ("启动失败自动上报" if args.auto else "")
+    title, body, _info = build_report(reason)
+    saved = save_report(title, body)
+    if args.do_print:
+        print(body)
+
+    print(f"[log_report] 报告已生成：{saved if saved else '(本地保存失败)'}")
+    if args.dry_run:
+        print("[log_report] dry-run：未提交到 GitHub")
+        return 0
+
+    token = (args.token or "").strip() or _token()
+    if token:
+        ok, url, err = post_issue(token, title, body)
+        if ok:
+            print(f"[log_report] 已自动提交 GitHub Issue：{url}")
+            return 0
+        print(f"[log_report] 自动提交失败（{sanitize(err)}），改走预填 Issue 页面", file=sys.stderr)
+
+    url = prefilled_issue_url(title, body)
+    if len(url) > 7500:
+        url = prefilled_issue_url(title, _url_friendly_body(body)[:2000])
+    print(f"[log_report] GitHub Issue 预填链接：{url}")
+    if not token:
+        print("[log_report] 提示：未配置 EXAM_GITHUB_TOKEN，需要在打开的页面点击提交；"
+              "配置 token 后可全自动提交。")
+    if args.open:
+        opened = open_url(url)
+        print(f"[log_report] 浏览器打开结果：{'成功' if opened else '未打开（可手动复制上面的链接）'}")
+    return 0 if (token or args.open or args.dry_run) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

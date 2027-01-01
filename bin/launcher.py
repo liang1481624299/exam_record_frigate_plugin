@@ -792,6 +792,18 @@ def cmd_start(args):
     if degraded_msg:
         ui.keyval("控制台", URL)
         ui.info("Frigate 与控制台保持运行；页面会显示采集状态，摄像头恢复后重新点“开始考试”会自动重试采集。")
+        if os.environ.get("EXAM_AUTO_REPORT", "1") not in ("0", "false", "False"):
+            try:
+                reporter = ROOT / "log_report.py"
+                if reporter.exists():
+                    kw = {"cwd": str(ROOT), "stdin": subprocess.DEVNULL}
+                    if IS_WIN:
+                        kw["creationflags"] = CREATE_NO_WINDOW
+                    subprocess.Popen([sys.executable, str(reporter), "--auto", "--open",
+                                      "--reason", "启动时摄像头采集未就绪"], **kw)
+                    ui.info("已触发自动日志上报，报告链接/浏览器页面稍后出现；也可手动运行 bin/log_report.py")
+            except Exception as e:  # noqa: BLE001
+                ui.warn("自动日志上报启动失败：" + str(e)[:120])
         return 0
     ui.finish(f"控制台地址：{URL}")
     return 0

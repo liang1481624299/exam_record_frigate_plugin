@@ -21,6 +21,49 @@ ROOT="${EXAM_LAUNCHER_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 cd "$ROOT" || exit 1
 export PYTHONUNBUFFERED=1
 
+# === 第 1 步：先拉取最新源码（包括本启动脚本），再用更新后的脚本重新执行 ===
+if [ "${EXAM_LAUNCHER_UPDATED:-}" != "1" ]; then
+  export EXAM_LAUNCHER_UPDATED=1
+  _GIT=""
+  for _g in "$ROOT/bin/tools/git/bin/git" "$ROOT/bin/tools/git/git" git; do
+    if command -v "$_g" >/dev/null 2>&1; then _GIT="$_g"; break; fi
+  done
+  if [ -n "$_GIT" ] && [ -d "$ROOT/.git" ]; then
+    export GIT_TERMINAL_PROMPT=0
+    _before=$("$_GIT" -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
+    _dirty=$("$_GIT" -C "$ROOT" status --porcelain 2>/dev/null | grep -v '^??' || true)
+    if [ -z "$_dirty" ]; then
+      printf "  ◆ 第 1 步：先拉取最新源码（包括启动脚本）…\n"
+      if "$_GIT" -C "$ROOT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch origin --prune >/dev/null 2>&1; then
+        _up=$("$_GIT" -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+        [ -n "$_up" ] || _up="origin/main"
+        if "$_GIT" -C "$ROOT" merge --ff-only "$_up" >/dev/null 2>&1; then
+          _after=$("$_GIT" -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
+          if [ "$_before" != "$_after" ]; then
+            printf "  ✔ 源码已更新：%s → %s\n" "$_before" "$_after"
+          else
+            printf "  ✔ 源码已是最新版本：%s\n" "$_after"
+          fi
+          export EXAM_SOURCE_PREUPDATED=1
+        else
+          printf "  ▲ 无法快进合并（本地提交或分叉），使用当前版本继续\n"
+        fi
+      else
+        printf "  ▲ 拉取远程失败（网络或仓库不可达），先用当前版本继续\n"
+      fi
+    else
+      printf "  ▲ 检测到本地未提交改动，跳过脚本级拉取（后续由 launcher 备份后再更新）\n"
+    fi
+  else
+    printf "  ▲ Git 或仓库未就绪，跳过脚本级更新（后续环境补齐流程会再次处理）\n"
+  fi
+  if [ -f "$ROOT/mac启动控制台.command" ]; then
+    export EXAM_LAUNCHER_BOOTSTRAPPED=1
+    export EXAM_LAUNCHER_ROOT="$ROOT"
+    exec /bin/sh "$ROOT/mac启动控制台.command" "$@"
+  fi
+fi
+
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   CYAN='\033[96m'; GREEN='\033[92m'; YELLOW='\033[93m'; RED='\033[91m'; BOLD='\033[1m'; RESET='\033[0m'
 else
@@ -89,6 +132,9 @@ RC=$?
 if [ $RC -ne 0 ]; then
   echo
   printf "  ${RED}✖${RESET} 启动失败，退出码 %s。\n" "$RC"
+  if [ -f "$ROOT/bin/log_report.py" ]; then
+    "$PY" "$ROOT/bin/log_report.py" --auto --open --reason "控制台启动失败" || true
+  fi
   if [ -t 0 ]; then read -r -p "按回车键关闭窗口..." _; fi
 fi
 exit $RC
